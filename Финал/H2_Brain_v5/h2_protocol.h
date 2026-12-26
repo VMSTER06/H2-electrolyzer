@@ -65,6 +65,11 @@ const uint8_t EXT_TILT_FAULT  = 1 << 6;   // ⚡ v6.3: MPU6050 не отвеча
 
 // ── ⚡ v6.2: команды пульта (CmdPacket.cmd), добавленные к прежним 1..9, 99 ─
 const uint8_t CMD_SILENCE_ALARM = 12;     // заглушить тревогу (долгий LOCK)
+// ── ⚡ v6.8: управление адресной подсветкой (16× WS2812B на мозге) ─────────
+const uint8_t CMD_LED_TOGGLE    = 13;     // вкл/выкл подсветку (удержание МЕЛОДИЯ ≥ 1 с)
+const uint8_t CMD_LED_EF_BASE   = 20;     // 20..27 — выбор эффекта (0..7) из меню пульта
+const uint8_t LED_EF_COUNT      = 8;      // число эффектов (0=Авто .. 7=Свой)
+const uint8_t F2_LED_ON         = 1 << 5; // бит 5 в StatusPacket.flags2: подсветка ВКЛ
 
 struct __attribute__((packed)) CmdPacket {
   uint8_t type;   // PKT_CMD (0x55)

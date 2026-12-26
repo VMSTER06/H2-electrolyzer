@@ -119,8 +119,7 @@ void buzzerInit() {
   // ESP32 Arduino core 3.x сменил LEDC API: ledcSetup+ledcAttachPin → ledcAttach,
   // ledcWrite/ledcWriteTone принимают ПИН вместо канала. Поддерживаем обе версии.
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
-  if (!ledcAttach(PIN_BUZZER, 2000, 10))                  // core 3.x
-    Serial.println("LEDC: FAIL — зуммер мозга не работает (нет канала)!");
+  ledcAttach(PIN_BUZZER, 2000, 10);
   ledcWrite(PIN_BUZZER, 0);
 #else
   ledcSetup(BUZZER_LEDC_CHANNEL, 2000, 10);               // core 2.x

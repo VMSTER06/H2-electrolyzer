@@ -1,11 +1,11 @@
 """Проверка готового PDF записки по вёрстке (то, что не видно в исходнике и docx):
 заполненность страниц, «висячие» заголовки и подписи таблиц, пустоты внутри страницы,
 продолжение таблиц, нумерация страниц, объём от введения до заключения (≥ 35 с.).
-Usage: py -3 stp_pdf_check.py note.pdf [первый_номер_страницы=3]"""
+Usage: py -3 stp_pdf_check.py note.pdf [первый_номер_страницы=4]"""
 import html, os, re, subprocess, sys, tempfile
 sys.stdout.reconfigure(encoding='utf-8')
 POP = r'C:\Users\vladm\AppData\Local\Microsoft\WinGet\Packages\oschwartz10612.Poppler_Microsoft.Winget.Source_8wekyb3d8bbwe\poppler-25.07.0\Library\bin'
-pdf = sys.argv[1]; first = int(sys.argv[2]) if len(sys.argv) > 2 else 3
+pdf = sys.argv[1]; first = int(sys.argv[2]) if len(sys.argv) > 2 else 4
 MM = 25.4 / 72
 LINE = 18 * MM                     # строка 18 пт ≈ 6,35 мм
 BOTTOM = 297 - 20                  # нижняя граница поля текста, мм

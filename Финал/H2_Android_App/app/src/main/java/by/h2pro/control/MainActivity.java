@@ -21,6 +21,7 @@ import android.provider.Settings;
 import android.util.Base64;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
@@ -64,7 +65,7 @@ public class MainActivity extends Activity {
     private static final int MEL_READ_MS = 10_000, OTA_READ_MS = 60_000;
     private static final int MAX_MELODY_BODY = 16_384;       // H2M1 ≤ 4855 байт + multipart
     private static final int MAX_FIRMWARE_BODY = 2_097_152;  // раздел app 1,25 МБ + запас
-    private static final List<Integer> COMMANDS = Arrays.asList(1, 2, 3, 4, 5, 7, 8, 9, 12, 99);
+    private static final List<Integer> COMMANDS = Arrays.asList(1, 2, 3, 4, 5, 7, 8, 9, 12, 13, 20, 21, 22, 23, 24, 25, 26, 27, 99);
 
     private WebView webView;
     private ConnectivityManager connectivity;
@@ -123,9 +124,9 @@ public class MainActivity extends Activity {
             == Configuration.UI_MODE_NIGHT_YES;
     }
 
-    private boolean bindBrainWifi() {
-        // Вызывается из нескольких потоков: привязка к той же сети идемпотентна
-        if (connectivity == null) return false;
+    private Network findBrainWifi() {
+        // Вызывается из нескольких потоков: открываем соединение напрямую на найденной сети без bindProcessToNetwork
+        if (connectivity == null) return null;
         for (Network network : connectivity.getAllNetworks()) {
             NetworkCapabilities caps = connectivity.getNetworkCapabilities(network);
             LinkProperties links = connectivity.getLinkProperties(network);
@@ -134,12 +135,11 @@ public class MainActivity extends Activity {
                 if (!(address.getAddress() instanceof Inet4Address)) continue;
                 byte[] ip = address.getAddress().getAddress();
                 if ((ip[0] & 255) == 192 && (ip[1] & 255) == 168 && (ip[2] & 255) == 4) {
-                    return connectivity.bindProcessToNetwork(network);
+                    return network;
                 }
             }
         }
-        connectivity.bindProcessToNetwork(null);
-        return false;
+        return null;
     }
 
     // ── v1.3.0: белый список путей мозга. Возвращает очередь или −1 (запрос отклонён).
@@ -164,7 +164,7 @@ public class MainActivity extends Activity {
         if (!"GET".equals(method) || bodyLength != 0) return -1;
         Set<String> q = u.getQueryParameterNames();
         switch (ep) {
-            case "/status": case "/log": case "/snd/cfg":
+            case "/status": case "/log": case "/snd/cfg": case "/led/cfg":
                 return q.isEmpty() ? LANE_POLL : -1;
             case "/snd/stop": case "/log/clear": case "/resetcycles": case "/resetruntime":
                 return q.isEmpty() ? LANE_CMD : -1;
@@ -195,18 +195,15 @@ public class MainActivity extends Activity {
             case "/calibrate":
                 return only(q, "offset", "scale") && numIn(u, "offset", 0, 2) && numIn(u, "scale", 0.1, 10)
                     ? LANE_CMD : -1;
-            case "/snd/set": {
-                boolean events = q.contains("boot") || q.contains("on");
-                boolean names = events ? only(q, "out", "vol", "alm", "clk", "boot", "on")
-                                       : only(q, "out", "vol", "alm", "clk");
-                return names && intIn(u, "out", 0, 3) && intIn(u, "vol", 1, 10) && intIn(u, "alm", 0, 1)
-                    && intIn(u, "clk", 0, 1) && (!events || (eventId(u, "boot") && eventId(u, "on"))) ? LANE_CMD : -1;
-            }
+            case "/snd/set":
+                return validSndSet(u, q) ? LANE_CMD : -1;
             case "/snd/play":
                 return (only(q, "id") || (only(q, "id", "out") && intIn(u, "out", -1, 3)))
                     && melodyId(u, "id") ? LANE_CMD : -1;
             case "/snd/del":
                 return only(q, "id") && intIn(u, "id", 0, 15) ? LANE_CMD : -1;
+            case "/led/set":
+                return validLedSet(u, q) ? LANE_CMD : -1;
             default:
                 return -1;
         }
@@ -249,6 +246,43 @@ public class MainActivity extends Activity {
         return v != null && (v == -9 || v == -1 || v == -2 || (v >= 0 && v <= 15));
     }
 
+    private static boolean hexColor(Uri u, String name) {
+        String s = param(u, name);
+        return s != null && s.matches("[0-9a-fA-F]{6}");
+    }
+
+    private static boolean validSndSet(Uri u, Set<String> q) {
+        if (q.isEmpty()) return false;
+        for (String k : q) {
+            switch (k) {
+                case "out": if (!intIn(u, k, 0, 3)) return false; break;
+                case "vol": if (!intIn(u, k, 1, 10)) return false; break;
+                case "alm": case "clk": if (!intIn(u, k, 0, 1)) return false; break;
+                case "boot": case "on": if (!eventId(u, k)) return false; break;
+                default: return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean validLedSet(Uri u, Set<String> q) {
+        if (q.isEmpty()) return false;
+        for (String k : q) {
+            switch (k) {
+                case "on": if (!intIn(u, k, 0, 1)) return false; break;
+                case "ef": if (!intIn(u, k, 0, 7)) return false; break;
+                case "br": if (!intIn(u, k, 5, 100)) return false; break;
+                case "spd": if (!intIn(u, k, 1, 100)) return false; break;
+                case "c1": case "c2": if (!hexColor(u, k)) return false; break;
+                case "st": if (!intIn(u, k, 0, 5)) return false; break;
+                case "si": case "sr": case "sp": case "su": case "sa":
+                    if (!intIn(u, k, 0, 9)) return false; break;
+                default: return false;
+            }
+        }
+        return true;
+    }
+
     private void send(int id, int lane, String method, String path, String contentType, byte[] body) {
         final long queued = SystemClock.elapsedRealtime();
         ExecutorService ex = lane == LANE_POLL ? pollIo : lane == LANE_CMD ? cmdIo : lane == LANE_SOS ? sosIo : upIo;
@@ -274,12 +308,13 @@ public class MainActivity extends Activity {
         int code = -1;
         String text;
         boolean base64 = false;
-        if (!bindBrainWifi()) {
+        Network brainNet = findBrainWifi();
+        if (brainNet == null) {
             text = "Подключи телефон к Wi-Fi H2_PRO";
         } else {
             HttpURLConnection connection = null;
             try {
-                connection = (HttpURLConnection) new URL(BASE_URL + path).openConnection();
+                connection = (HttpURLConnection) brainNet.openConnection(new URL(BASE_URL + path));
                 connection.setRequestMethod(method);
                 connection.setConnectTimeout(CONNECT_MS);
                 connection.setReadTimeout(lane == LANE_CMD || lane == LANE_SOS ? CMD_READ_MS : lane == LANE_POLL ? POLL_READ_MS
@@ -330,20 +365,21 @@ public class MainActivity extends Activity {
 
     private void respond(int id, int code, String body, boolean base64) {
         runOnUiThread(() -> {
-            if (webView != null) webView.evaluateJavascript(
+            if (webView != null && !isFinishing() && !isDestroyed()) webView.evaluateJavascript(
                 "window.h2Response(" + id + "," + code + "," + JSONObject.quote(body) + "," + base64 + ")", null);
         });
     }
 
     private void progress(int id, int sent, int total) {
         runOnUiThread(() -> {
-            if (webView != null) webView.evaluateJavascript(
+            if (webView != null && !isFinishing() && !isDestroyed()) webView.evaluateJavascript(
                 "window.h2Progress&&h2Progress(" + id + "," + sent + "," + total + ")", null);
         });
     }
 
     private void monitorResult(boolean ok) {
-        if (webView != null) webView.evaluateJavascript("window.h2MonitorResult&&h2MonitorResult(" + ok + ")", null);
+        if (webView != null && !isFinishing() && !isDestroyed())
+            webView.evaluateJavascript("window.h2MonitorResult&&h2MonitorResult(" + ok + ")", null);
     }
 
     /** Системные настройки уведомлений: канал аварий, если отключён он, иначе — приложение. */
@@ -369,8 +405,17 @@ public class MainActivity extends Activity {
                 int background = Color.parseColor(dark ? "#171a18" : "#f1f0ec");
                 getWindow().setStatusBarColor(background);
                 getWindow().setNavigationBarColor(background);
-                getWindow().getDecorView().setSystemUiVisibility(dark ? 0 :
-                    View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    WindowInsetsController controller = getWindow().getInsetsController();
+                    if (controller != null) {
+                        int flags = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                        controller.setSystemBarsAppearance(dark ? 0 : flags, flags);
+                    }
+                } else {
+                    getWindow().getDecorView().setSystemUiVisibility(dark ? 0 :
+                        View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+                }
                 if (webView != null) webView.setBackgroundColor(background);
                 if (keepAwake) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -494,7 +539,7 @@ public class MainActivity extends Activity {
 
         private void reject(int id) {
             runOnUiThread(() -> {
-                if (webView != null) webView.evaluateJavascript(
+                if (webView != null && !isFinishing() && !isDestroyed()) webView.evaluateJavascript(
                     "window.h2Response(" + id + ",400,\"Недопустимое значение\",false)", null);
             });
         }
@@ -537,15 +582,19 @@ public class MainActivity extends Activity {
                 return;
             }
             final Uri uri = data.getData();
-            new Thread(() -> {
-                try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
-                    if (out == null) throw new IllegalStateException();
-                    out.write(bytes);
-                    respond(id, 200, "OK", false);
-                } catch (Exception e) {
-                    respond(id, 500, "Не удалось сохранить файл", false);
-                }
-            }, "h2-save").start();
+            try {
+                upIo.execute(() -> {
+                    try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                        if (out == null) throw new IllegalStateException();
+                        out.write(bytes);
+                        respond(id, 200, "OK", false);
+                    } catch (Exception e) {
+                        respond(id, 500, "Не удалось сохранить файл", false);
+                    }
+                });
+            } catch (Exception e) {
+                respond(id, 500, "Не удалось сохранить файл", false);
+            }
             return;
         }
         super.onActivityResult(requestCode, resultCode, data);
@@ -564,7 +613,6 @@ public class MainActivity extends Activity {
         sosIo.shutdownNow();
         upIo.shutdownNow();
         if (fileCallback != null) { fileCallback.onReceiveValue(null); fileCallback = null; }
-        if (connectivity != null) connectivity.bindProcessToNetwork(null);
         if (webView != null) { webView.removeJavascriptInterface("Brain"); webView.destroy(); webView = null; }
         super.onDestroy();
     }

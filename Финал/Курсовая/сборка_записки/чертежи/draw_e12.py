@@ -1,8 +1,8 @@
 """Э1 и Э2 (А3) в рамке по образцу кафедры: повернутая графа обозначения слева вверху,
 Э1 — упрощенная основная надпись, Э2 — сетка зон, коды зон у блоков, форма 1 с «Масса/Масштаб».
 Содержимое схем берется из e1_a3.json / e2_a3.json (координаты в мм)."""
-import sys, io, json
-from eskd import Sheet, LW_LINE, LW_MAIN
+import sys, io, json, re
+from eskd import Sheet, LW_LINE, LW_MAIN, save_lossless_pdf
 
 PT = 0.3528 * 0.716          # pt -> capital height, mm
 ROWS = list('ABCDEFGHJKLMNPQRS')
@@ -10,8 +10,7 @@ ROWS = list('ABCDEFGHJKLMNPQRS')
 
 def render(spec, kind):
     d = json.load(io.open(spec, encoding='utf-8'))
-    st = dict(d['stamp']); st['liter'] = 'У' if kind == 'e2' else ''
-    if kind == 'e1': st['keep_sheet'] = True
+    st = dict(d['stamp']); st['liter'] = 'У'
     st['name'] = st['name'].replace('\\n', '\n')
     s = Sheet(d['sheet_w'], d['sheet_h'])
     s.frame(st['designation'])
@@ -22,7 +21,7 @@ def render(spec, kind):
         X0, Y0, sx, sy = 36, 34, (228 - 36) / (227 - 25), (288 - 34) / (287 - 10)
         T = lambda x, y: (X0 + (x - 25) * sx, Y0 + (y - 10) * sy)
     else:
-        s.stamp_form1(st, full=False)
+        s.stamp_form1(st, full=True)
         T = lambda x, y: (x, y)
         sx = sy = 1
     for it in d['items']:
@@ -36,7 +35,8 @@ def render(spec, kind):
                 if kind == 'e2':
                     # как у Лазовского: наименование вверху блока, код зоны крупно по центру внизу
                     s.text_fit(x + w / 2, y + 2.2, w - 2, txt, hh, 'ma', italic=True)
-                    s.text(x + w / 2, y + h - 2.8, s.zone(x + w / 2, y + h / 2), 3.0, 'mm')
+                    # код зоны — по левому верхнему углу блока (колонка и ряд начала блока, как показал преподаватель)
+                    s.text(x + w / 2, y + h - 2.8, s.zone(x + 0.5, y + 0.5), 3.0, 'mm')
                 else:
                     s.text_fit(x + w / 2, y + h / 2, w - 2, txt, hh)
             else:
@@ -78,5 +78,6 @@ def render(spec, kind):
 if __name__ == '__main__':
     spec, kind, out = sys.argv[1], sys.argv[2], sys.argv[3]
     s = render(spec, kind)
-    s.save(out + '.png', out + '.pdf')
+    s.save(out + '.png')
+    save_lossless_pdf(out + '.pdf', [s])
     print('ok', out)

@@ -229,7 +229,7 @@ function EmitListing([string]$path) {
   $endPos = (LastPara).Range.End
   $r = $script:doc.Range($startPos, $endPos)
   $r.Style = $script:stC
-  $r.Font.Name = 'Courier New'; $r.Font.Size = 8
+  $r.Font.Name = 'Courier New'; $r.Font.Size = 11; $r.Font.Italic = 0; $r.Font.Bold = 0; $r.ParagraphFormat.RightIndent = 0; $r.ParagraphFormat.KeepWithNext = 0; $r.ParagraphFormat.WidowControl = 0
   $r.ParagraphFormat.Alignment = 0; $r.ParagraphFormat.FirstLineIndent = 0; $r.ParagraphFormat.LeftIndent = 0
   $r.ParagraphFormat.LineSpacingRule = 0; $r.ParagraphFormat.SpaceBefore = 0; $r.ParagraphFormat.SpaceAfter = 0
   NewPara

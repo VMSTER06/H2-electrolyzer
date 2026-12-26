@@ -67,6 +67,8 @@ $d.Repaginate()
 foreach ($t in $d.TablesOfContents) { $t.Update() }
 $d.Repaginate()
 foreach ($t in $d.TablesOfContents) { $t.Update() }
+# преподаватель: строки приложений в содержании не жирные
+foreach ($t in $d.TablesOfContents) { foreach ($p in $t.Range.Paragraphs) { if ($p.Range.Text.StartsWith("Приложение")) { $p.Range.Font.Bold = 0 } } }
 "pages: " + $d.ComputeStatistics(2)
 $d.SaveAs2($OutDoc, 16)
 $d.ExportAsFixedFormat($Pdf, 17)

@@ -17,7 +17,7 @@
         android:icon="@drawable/ic_launcher"
         android:label="H2 PRO"
         android:theme="@style/AppTheme"
-        android:usesCleartextTraffic="true">
+        android:networkSecurityConfig="@xml/network_security_config">
         <!-- v1.3.0: поворот/split-screen не пересоздают Activity — не теряются команды в очереди и введённые значения -->
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation">
@@ -34,7 +34,7 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Наблюдение за аварийными состояниями локальной водородной установки по Wi-Fi" />
         </service>
-        <receiver android:name=".H2BootReceiver" android:exported="false">
+        <receiver android:name=".H2BootReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />

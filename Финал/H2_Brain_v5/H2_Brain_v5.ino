@@ -628,8 +628,8 @@ const char* const   FAN_KEY_TOFF[FAN_COUNT] = { "f1of", "f2of" };
 
 // ── ⚡ v5.0: Датчик температуры ────────────────────────────────────────────
 const unsigned long T_TEMP_SAMP   = 1000;   // опрос температуры раз в секунду
-const float TEMP_OVERHEAT         = 75.0f;  // аварийный перегрев → предупреждение
-const float TEMP_OVERHEAT_HYST    = 5.0f;   // ⚡ v6.3: сброс перегрева при t ≤ TEMP_OVERHEAT − 5 °C (без дребезга на пороге)
+const float TEMP_OVERHEAT_FAN_DELTA = 10.0f; // перегрев: t ≥ порог включения выводного вентилятора + 10 °C → авария
+const float TEMP_OVERHEAT_HYST    = 5.0f;   // снятие признака перегрева при t ≤ порог − 5 °C
 // NTC параметры (если выбран аналоговый): делитель + Бета-уравнение
 const float NTC_NOMINAL_R    = 10000.0f;   // 10 кОм при 25°C
 const float NTC_NOMINAL_T    = 25.0f;
@@ -823,7 +823,8 @@ const unsigned long SETTINGS_SAVE_DELAY = 10000;  // 10 сек тишины → 
 float         currentTemp       = 25.0f;     // текущая температура °C
 bool          tempSensorOk      = false;
 bool          tempSampled       = false;     // ⚡ v6.0: был хотя бы один замер (до него вентиляторы не решаем)
-bool          overheatWarn      = false;     // перегрев > TEMP_OVERHEAT
+bool          overheatWarn      = false;     // перегрев (t ≥ overheatLimit())
+bool          overheatLock      = false;     // авария по перегреву: нагрузка отключена до сброса LOCK
 unsigned long lastTempSamp      = 0;
 
 // Только индекс 1 (выводной) управляется из веба; индекс 0 не имеет реле.
@@ -914,6 +915,7 @@ bool          tempResOk    = false;   // разрешение 10 бит выст
 // radioMutex, remoteAckMs, otaInProgress, wsStateChanged и server.
 #include "h2_sound.h"
 #include "h2_events.h"   // ⚡ v6.2: журнал аварий и событий (/log)
+#include "h2_led.h"      // ⚡ v6.8: адресная подсветка 16× WS2812B на GPIO 3 (RX0)
 #include <esp_task_wdt.h> // ⚡ v6.2: сторожевой таймер цикла управления
 
 
@@ -1182,9 +1184,31 @@ void electroOff() {
 // при выключенной/заблокированной системе (ими управляет только updateFans).
 void allRelaysOff() {
   electroOff();
-  setRelay(PIN_RELAY_VALVE,   false);
   setRelay(PIN_RELAY_PIEZO,   false);
-  valveOn = false;
+  // во время продувки (в том числе аварийного сброса давления) клапан не закрываем
+  if (!isPurging) {
+    setRelay(PIN_RELAY_VALVE, false);
+    valveOn = false;
+  }
+}
+
+// Порог аварийного перегрева: порог включения выводного вентилятора + 10 °C
+float overheatLimit() { return (float)fanTOn[1] + TEMP_OVERHEAT_FAN_DELTA; }
+
+// Аварийный сброс давления: электролизер и поджиг выключаются, клапан
+// открывается в режиме продувки до 0,05 бар или до T_PURGE_MAX
+extern volatile bool purgeAborted;   // определена в разделе команд
+void startVent() {
+  resetProcesses();
+  electroOff();
+  setRelay(PIN_RELAY_PIEZO, false);
+  setRelay(PIN_RELAY_VALVE, true);
+  valveOn = true;
+  isPurgeShort = false;
+  if (!isPurging) {
+    isPurging = true; purgeStart = millis();
+    purgeAborted = false;
+  }
 }
 
 void resetProcesses() {
@@ -1256,7 +1280,7 @@ void updateFans(unsigned long now) {
   // До первого замера температура неизвестна (DS18B20 отдаёт результат через
   // 1 с после старта) — не решаем, иначе «датчик неисправен» щёлкал бы реле.
   if (!tempSampled) return;
-  bool overheat = tempSensorOk && currentTemp >= TEMP_OVERHEAT;
+  bool overheat = overheatWarn;
   for (uint8_t i = 1; i < FAN_COUNT; i++) {
     bool force = fanForce[i];
     if (force) fanForce[i] = false;
@@ -1671,7 +1695,9 @@ void startRepulsor() {
   if (repulsorActive) return;  // повторное нажатие во время цикла игнорируем
   // ⚡ v6.3: + защёлки давления и утечки — при них systemOn и !isLocked возможны, и
   // клапан открывался до следующей итерации (флаг repulsorActive при этом «зависал»)
-  if (!systemOn || isLocked || tiltLock || overpressureLock || leakLock || isPurging || isPurgeShort) return;
+  if (!systemOn || isLocked || tiltLock || overpressureLock || overheatLock || leakLock || isPurging || isPurgeShort) return;
+  piezoActive = false;
+  setRelay(PIN_RELAY_PIEZO, false);
   repulsorActive = true;
   repulsorStart  = millis();
   manualGasActive = false;     // взаимоисключение с manual gas
@@ -1769,7 +1795,16 @@ void executeCommand(uint8_t cmd) {
       break;
 
     case 2:  // LOCK toggle + сброс защёлок TILT/overpressure
-      if (isLocked || tiltLock || overpressureLock || leakLock) {
+      if (isPurging) {
+        isPurging = false;
+        systemOn = false;
+        purgeAborted = true;
+        resetProcesses();
+        allRelaysOff();
+        isLocked = true;
+        break;
+      }
+      if (isLocked || tiltLock || overpressureLock || overheatLock || leakLock) {
         // Попытка разблокировки: сбрасываем всё, что можем
         // ⚡ v6.3: пока установка наклонена (среднее > TILT_ANGLE_DEG), LOCK защёлку TILT
         // не снимает — иначе до следующего tiltCheck MOSFET успевал открыться
@@ -1777,8 +1812,10 @@ void executeCommand(uint8_t cmd) {
         leakLock = false;              // ⚡ v6.2: защёлка сильной утечки
         leakWarn = leakWarnStatic = leakWarnHold = false;
         if (currentPressure < WARN_PRESSURE) overpressureLock = false;
+        if (!overheatWarn) overheatLock = false;   // перегрев снимается после остывания
         if (stillTilted) { tiltLock = true;  isLocked = true; }   // остаёмся заблокированными
         else             { tiltLock = false; isLocked = false; }
+        if (overheatLock || overpressureLock) isLocked = true;          // не остыл / высокое давление — остаемся заблокированными
       } else {
         isLocked = true;
         resetProcesses();
@@ -1825,20 +1862,22 @@ void executeCommand(uint8_t cmd) {
       soundStop();
       break;
 
+    case CMD_LED_TOGGLE: // ⚡ v6.8: вкл/выкл адресной подсветки (удержание МЕЛОДИЯ на пульте)
+      ledToggle();
+      break;
+
+    case 20: case 21: case 22: case 23:
+    case 24: case 25: case 26: case 27: // ⚡ v6.8: выбор эффекта подсветки 0..7 с пульта
+      ledSelectEffect(cmd - CMD_LED_EF_BASE);
+      break;
+
     case 99: // SAFE OFF — продувка до нуля
       // БЕЗ проверки systemOn: при двойном клике POWER (пульт и кнопка мозга)
       // первый клик уже выключил систему, и cmd 99 приходил в systemOn=false —
       // продувка молча не запускалась. Продувка-сброс должна работать из
       // любого состояния (это аварийное стравливание бака).
-      resetProcesses();
-      electroOff();           // ⚡ затвор + учёт наработки перед гашением (v6.3: единая точка)
-      setRelay(PIN_RELAY_PIEZO,   false);
-      // ⚡ v6.3: при TILT клапан не открываем даже импульсом (корпус опрокинут) —
-      // продувка стартует с закрытым клапаном, ветка продувки её прервёт
-      setRelay(PIN_RELAY_VALVE,   !tiltLock);
-      valveOn = !tiltLock;
-      isPurging = true; purgeStart = millis();
-      purgeAborted = false;   // ⚡ v6.3: флаг — только для этой продувки (не остаётся от прошлой)
+      startVent();            // продувка: ключ и поджиг выключены, клапан открыт
+      purgeStart = millis(); purgeAborted = false;
       break;
   }
 }
@@ -1851,19 +1890,9 @@ void safetyCheck() {
   // ⚡ v6.2: при неисправном датчике его показания — мусор: аварию по давлению
   // не взводим (электролизёр и так заблокирован pressureFault)
   if (pressureFault) return;
-  if (currentPressure > MAX_SAFE_PRESSURE && systemOn) {
-    electroOff();              // ⚡ затвор + учёт наработки перед гашением (v6.3: единая точка)
-    setRelay(PIN_RELAY_PIEZO,   false);
-    // Во время продувки клапан НЕ закрываем: открытый клапан — единственный
-    // путь сброса давления. Закрыть его при сверхдавлении значило бы
-    // заблокировать стравливание до 90-сек таймаута продувки.
-    if (!isPurging) {
-      setRelay(PIN_RELAY_VALVE, false);
-      valveOn = false;
-    }
-    piezoActive = false;
-    repulsorActive = false;
-    manualGasActive = false;   // ⚡ v6.3: ручная подача тоже гасится, как при TILT; после снятия защёлки нужна новая команда
+  if (currentPressure > MAX_SAFE_PRESSURE) {
+    // авария: ключ и поджиг выключаются, клапан открывается для сброса давления
+    if (!overpressureLock) startVent();
     overpressureLock = true;
   }
 }
@@ -2106,9 +2135,12 @@ void tiltCheck() {
   currentTiltDeg = sum / n;
 
   if (currentTiltDeg > TILT_ANGLE_DEG) {
-    if (!tiltLock) Serial.printf("[TILT] Сработка: %.1f° > %.1f°\n", currentTiltDeg, TILT_ANGLE_DEG);
+    if (!tiltLock) {
+      Serial.printf("[TILT] Сработка: %.1f° > %.1f°\n", currentTiltDeg, TILT_ANGLE_DEG);
+      startVent();                 // ключ и поджиг выключены, клапан открыт для сброса давления
+    }
     tiltLock = true;
-    allRelaysOff();                // ⚡ v6.3: MOSFET, клапан, пьезо (была пара cutElectroAndValve + пьезо)
+    allRelaysOff();                // ключ и поджиг; клапан продувки остается открытым
     piezoActive     = false;
     repulsorActive  = false;
     manualGasActive = false;
@@ -2395,9 +2427,9 @@ void sendStatusToRemote() {
   if (isPurgeShort)                     f2 |= (1<<2);
   if (tiltLock)                         f2 |= (1<<3);
   if (tiltCalibrating)                  f2 |= (1<<4);
-  // бит5 — резерв (0): в v5 был выбор драйвера, в ⚡ v6.0 электролизёр только MOSFET
+  if (ledEnabled)                       f2 |= F2_LED_ON; // ⚡ v6.8: подсветка ВКЛ
   if (pressureWatchdog)                 f2 |= (1<<6);  // ⚡ v5.0: watchdog
-  if (overheatWarn)                     f2 |= (1<<7);  // ⚡ v5.0: перегрев
+  if (overheatWarn || overheatLock)     f2 |= (1<<7);  // ⚡ v5.0: перегрев (сохраняем индикацию до сброса защёлки)
   pkt.flags2 = f2;
 
   int a = (int)roundf(currentTiltDeg);
@@ -2421,8 +2453,8 @@ void sendStatusToRemote() {
   int tc = (int)roundf(currentTemp);
   tc = constrain(tc, -40, 125);
   pkt.temp  = (int8_t)tc;
-  // bit0 зарезервирован (корпусный на постоянном питании), bit1 — выводной.
-  pkt.fans  = fanOn[1] ? 0x02 : 0;
+  // bit0 зарезервирован (корпусный на постоянном питании), bit1 — выводной, bit4..7 — эффект LED (0..7).
+  pkt.fans  = (fanOn[1] ? 0x02 : 0) | ((ledEffect & 0x0F) << 4);
   pkt.sound = soundStatusByte();
 
   if (!radioOk) return;   // NRF24 не инициализирован — пропускаем
@@ -2452,8 +2484,8 @@ void handlePowerBtn(unsigned long now) {
     pwrStable = raw;
     if (pwrStable == LOW) {
       soundClick();   // ⚡ v6.0: щелчок физической кнопки (если включён и вывод — мозг)
-      if ((now - pwrLastClick) < T_DOUBLE_CLICK) executeCommand(99);
-      else                                        executeCommand(1);
+      if (pwrLastClick != 0 && (now - pwrLastClick) < T_DOUBLE_CLICK) executeCommand(99);
+      else                                                            executeCommand(1);
       pwrLastClick = now;
     }
   }
@@ -2492,9 +2524,10 @@ void buildStatusJson(char* buf, size_t bufLen) {
   unsigned long rt = runtimeSeconds;
   // ⚡ v6.3: снимок electroOnSince — функция вызывается и с ядра 0 (/status, WS connect),
   // а loop на ядре 1 может обнулить его между проверкой и вычитанием (рост rt на весь uptime)
+  unsigned long nowMs = millis();
   unsigned long since = electroOnSince;
-  if (electroOn && since != 0)
-    rt += (runtimeMsAccum + (millis() - since)) / 1000UL;
+  if (electroOn && since != 0 && (long)(nowMs - since) >= 0)
+    rt += (runtimeMsAccum + (nowMs - since)) / 1000UL;
   // Предупреждение о ресурсе реле — если любой счётчик превысил порог.
   // Электролизёр (MOSFET) и прежний счётчик корпусного реле не учитываются.
   bool relWarn = (relayCyclesValve > RELAY_LIFE_WARN ||
@@ -2516,7 +2549,7 @@ void buildStatusJson(char* buf, size_t bufLen) {
     "\"rce\":%lu,\"rcv\":%lu,\"rcp\":%lu,\"rcf1\":%lu,\"rcf2\":%lu,\"relw\":%d,"
     "\"pco\":%.3f,\"pcs\":%.3f,\"rfc\":%d,\"rfh\":%lu,"
     "\"sout\":%u,\"svol\":%u,\"sp\":%d,\"fsok\":%d,"
-    "\"oledok\":%d,\"lcdok\":%d,\"mpuok\":%d,\"nrfok\":%d,\"mpuf\":%d}",
+    "\"oledok\":%d,\"lcdok\":%d,\"mpuok\":%d,\"nrfok\":%d,\"mpuf\":%d,\"lon\":%d,\"lef\":%u}",
     currentPressure, targetPressure, pressureVolts, pressureFault?1:0, leakWarn?1:0, leakLock?1:0,
     (unsigned)runTimerMin, runTimerLeft(), runTimerEnded?1:0, alarmMuted?1:0,
     gasTankL, gasTotalNL, gasSessionNL, gD, gW, gasRateNLh, electroDuty * 100.0f,
@@ -2527,7 +2560,7 @@ void buildStatusJson(char* buf, size_t bufLen) {
     valveOn?1:0, remoteOnline?1:0, ovw?1:0, overpressureLock?1:0,
     tiltLock?1:0, tiltCalibrating?1:0, pressureWatchdog?1:0,
     rt, (int)roundf(currentTiltDeg), up,
-    currentTemp, tempSensorOk?1:0, overheatWarn?1:0,
+    currentTemp, tempSensorOk?1:0, (overheatWarn || overheatLock)?1:0,
     fanOn[0]?1:0, fanOn[1]?1:0,
     (int)fanMode[0], (int)fanTOn[0], (int)fanTOff[0],
     (int)fanMode[1], (int)fanTOn[1], (int)fanTOff[1],
@@ -2535,7 +2568,7 @@ void buildStatusJson(char* buf, size_t bufLen) {
     presCalOffset, presCalScale, RF_CHANNELS[rfChannelIdx], (unsigned long)rfHopCount,
     (unsigned)soundOut, (unsigned)soundVol, soundIsPlaying()?1:0, fsOk?1:0,
     (oledOk || lcdOk)?1:0, lcdOk?1:0, mpuOk?1:0, radioOk?1:0,
-    mpuFault?1:0);   // ⚡ v6.3: "mpuf" — MPU6050 перестал отвечать в работе (TILT без данных)
+    mpuFault?1:0, ledEnabled?1:0, (unsigned)ledEffect);   // ⚡ v6.3: "mpuf", ⚡ v6.8: LED on/ef
   if (n < 0 || (size_t)n >= bufLen) {
     // Не должно случаться; обрезанный JSON сломал бы веб — отдаём минимальный
     Serial.printf("[JSON] статус обрезан (%d из %u)\n", n, (unsigned)bufLen);
@@ -2564,6 +2597,11 @@ void wsTick(unsigned long now) {
   ws.cleanupClients();
 }
 
+static bool isAllowedWebCmd(long cmd) {
+  return (cmd >= 1 && cmd <= 5) || (cmd >= 7 && cmd <= 9) ||
+         cmd == 12 || cmd == 13 || (cmd >= 20 && cmd <= 27) || cmd == 99;
+}
+
 // ⚡ v5.0: обработчик событий WebSocket
 void onWsEvent(AsyncWebSocket* s, AsyncWebSocketClient* c, AwsEventType type,
                void* arg, uint8_t* data, size_t len) {
@@ -2582,8 +2620,13 @@ void onWsEvent(AsyncWebSocket* s, AsyncWebSocketClient* c, AwsEventType type,
       String msg((char*)data, len);
       int ci = msg.indexOf("\"cmd\":");
       if (ci >= 0) {
-        int cmd = msg.substring(ci + 6).toInt();
-        queueWebCommand((uint8_t)cmd);   // ⚡ v6.1: выполнит loop на ядре 1
+        String sub = msg.substring(ci + 6);
+        sub.trim();
+        char* endp = nullptr;
+        long cmd = strtol(sub.c_str(), &endp, 10);
+        if (endp != sub.c_str() && isAllowedWebCmd(cmd)) {
+          queueWebCommand((uint8_t)cmd);   // ⚡ v6.1: выполнит loop на ядре 1
+        }
       }
     }
   }
@@ -2730,7 +2773,7 @@ void setup() {
   buzzerInit();
 
   Serial.begin(115200);
-  Serial.println("\n=== H2 PRO Brain v6.6 ===");
+  Serial.println("\n=== H2 PRO Control v6.7 ===");
   bootMs = millis();
 
   // ⚡ v4.3: Загружаем сохранённые настройки из NVS (цель, вентиляторы, звук, таймер…)
@@ -2780,7 +2823,7 @@ void setup() {
     memset(lcdShadow, ' ', sizeof(lcdShadow));
     for (uint8_t r = 0; r < 4; r++) lcdShadow[r][20] = '\0';
     lcdOk = true;
-    lcdLine(0, "H2 PRO  Brain v6.6");
+    lcdLine(0, "H2 PRO Control v6.7");
     lcdLine(1, "LCD2004 OK");
     lcdLine(2, "MPU6050 calibrating");
     lcdLine(3, "Do not move!");
@@ -2797,7 +2840,7 @@ void setup() {
   } else {
     oled.cp437(true);   // корректная таблица CP437: \xF8 = знак градуса
     oled.clearDisplay(); oled.setTextSize(1); oled.setTextColor(SSD1306_WHITE);
-    oled.setCursor(8, 16); oled.print("H2 PRO  Мозг v6.6");
+    oled.setCursor(8, 16); oled.print("H2 PRO Контроль v6.7");
     oled.setCursor(8, 32); oled.print("Калибровка MPU6050");
     oled.setCursor(8, 44); oled.print("Не двигать!");
     oled.display();
@@ -2860,6 +2903,7 @@ void setup() {
 
   // ⚡ v6.0: звук — LittleFS + библиотека мелодий, очередь и задача плеера
   soundInit();
+  ledInit();   // ⚡ v6.8: адресная подсветка 16× WS2812B на GPIO 3 (RX0)
   // ⚡ v6.2: журнал событий (LittleFS уже смонтирована в soundInit) + запись о загрузке
   evtInit();
   evtLog(EVT_BOOT, (int32_t)esp_reset_reason());
@@ -2903,7 +2947,16 @@ void setup() {
   });
   server.on("/cmd", HTTP_GET, [](AsyncWebServerRequest* req) {
     // ⚡ v6.1: команда выполняется в loop на ядре 1 (очередь), ответ — сразу
-    if (req->hasParam("id") && !queueWebCommand((uint8_t)req->getParam("id")->value().toInt())) {
+    if (!req->hasParam("id")) { req->send(400, "text/plain", "bad id"); return; }
+    String raw = req->getParam("id")->value();
+    raw.trim();
+    char* endp = nullptr;
+    long cmd = strtol(raw.c_str(), &endp, 10);
+    if (raw.length() == 0 || endp == raw.c_str() || *endp != '\0' || !isAllowedWebCmd(cmd)) {
+      req->send(400, "text/plain", "bad id");
+      return;
+    }
+    if (!queueWebCommand((uint8_t)cmd)) {
       req->send(503, "text/plain", "busy");
       return;
     }
@@ -3121,6 +3174,8 @@ void setup() {
   soundRegisterHttp();
   // ⚡ v6.2: журнал событий — /log, /log/clear
   evtRegisterHttp();
+  // ⚡ v6.8: адресная подсветка — /led/cfg, /led/set
+  ledRegisterHttp();
 
   // ⚡ v6.3: CAPTIVE PORTAL — проверки связи ОС (Android, iOS/macOS, Windows, Firefox)
   // получают 302 на главную: устройство показывает «Войдите в сеть» и открывает страницу.
@@ -3166,12 +3221,16 @@ void setup() {
   // сбрасывает его после каждой итерации loop(); если loop зависнет дольше
   // LOOP_WDT_TIMEOUT_MS — паника и перезагрузка, а при старте MOSFET и реле
   // выключаются первыми строками setup(). Причина сброса попадёт в журнал (EVT_BOOT).
+#if defined(ESP_IDF_VERSION) && ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
   esp_task_wdt_config_t wdtCfg = {};
   wdtCfg.timeout_ms     = LOOP_WDT_TIMEOUT_MS;
   wdtCfg.idle_core_mask = 0;          // idle-задачи не контролируем (Wi-Fi на ядре 0 бывает занят)
   wdtCfg.trigger_panic  = true;
   esp_err_t we = esp_task_wdt_reconfigure(&wdtCfg);
   if (we == ESP_ERR_INVALID_STATE) we = esp_task_wdt_init(&wdtCfg);   // TWDT ещё не запущен
+#else
+  esp_err_t we = esp_task_wdt_init((LOOP_WDT_TIMEOUT_MS + 999) / 1000, true);
+#endif
   if (we == ESP_OK) { enableLoopWDT(); Serial.printf("WDT: loop под контролем (%lu мс)\n", (unsigned long)LOOP_WDT_TIMEOUT_MS); }
   else              Serial.printf("WDT: FAIL (%d) — сторожевой таймер не включён!\n", (int)we);
 }
@@ -3219,6 +3278,7 @@ void loop() {
   // ⚡ v6.0: звуковые события (мелодия загрузки, вкл/выкл, продувка, тревоги,
   // предупреждения) — до ранних return, чтобы звучали в любом состоянии системы
   soundEvents(now);
+  ledTick(now);   // ⚡ v6.8: адресная подсветка 16× WS2812B (~33 Гц)
 
   // ⚡ v6.3: captive portal DNS. В ядре 3.x сервер работает на AsyncUDP сам и вызов —
   // пустая заглушка; оставлен для сборки на ядре 2.x, где DNS опрашивается из loop.
@@ -3254,8 +3314,16 @@ void loop() {
     // при ≥ TEMP_OVERHEAT, сбрасывается только при ≤ TEMP_OVERHEAT − TEMP_OVERHEAT_HYST.
     // При неисправном датчике состояние не меняем (не снимаем предупреждение по устаревшей t).
     if (tempSensorOk) {
-      if (currentTemp >= TEMP_OVERHEAT)                           overheatWarn = true;
-      else if (currentTemp <= TEMP_OVERHEAT - TEMP_OVERHEAT_HYST) overheatWarn = false;
+      float lim = overheatLimit();
+      if (currentTemp >= lim) {
+        if (!overheatLock) {
+          overheatLock = true;
+          startVent();             // ключ и поджиг выключены, клапан открыт для сброса давления
+          Serial.printf("[TEMP] Перегрев %.1f °C ≥ %.1f °C — отключение\n", currentTemp, lim);
+        }
+        overheatWarn = true;
+      }
+      else if (currentTemp <= lim - TEMP_OVERHEAT_HYST) overheatWarn = false;
     }
     runTimerCheck();                 // ⚡ v6.2: таймер работы (раз в секунду)
     maintCheck();                    // ⚡ v6.2: напоминание об обслуживании
@@ -3346,24 +3414,7 @@ void loop() {
 
   // ── ПРОДУВКА ДО НУЛЯ ───────────────────────────────────────────────────
   if (isPurging) {
-    // ⚡ v6.3: TILT во время продувки — клапан закрыт, продувка прерывается явно;
-    // оператор после LOCK запускает SAFE OFF заново. Раньше продувка шла с закрытым
-    // клапаном до 90 с и звучало «продувка завершена», хотя бак не стравлен.
-    if (tiltLock) {
-      // ⚡ ТЗ 5.2: при наклоне корпуса (> 30°) во время продувки клапан
-      // ЗАКРЫВАЕТСЯ — защита от утечки газа в опасном положении установки.
-      // Делаем закрытие явным, не полагаясь на порядок вызова tiltCheck().
-      electroOff();
-      setRelay(PIN_RELAY_VALVE, false);
-      valveOn = false;
-      isPurging = false; systemOn = false; purgeAborted = true;
-      Serial.println("[PURGE] TILT — продувка прервана");
-      evtLog(EVT_PURGE_FAIL, (int32_t)(currentPressure * 100));
-      updateLEDs();
-      maybeUpdateDisplay(now);
-      wsTick(now);
-      return;
-    }
+    // наклон во время продувки ее не прерывает: открытый клапан сбрасывает давление
     // ⚡ v6.2: при неисправном датчике его «0 бар» — мусор: продувка идёт до тайм-аута
     bool zeroed  = !pressureFault && currentPressure <= PURGE_ZERO_BAR;
     bool timeout = (long)(now - purgeStart) >= (long)T_PURGE_MAX;   // ⚡ v6.3: знаковое сравнение
@@ -3400,8 +3451,8 @@ void loop() {
   }
 
   // ── ВЫКЛ / БЛОКИРОВКА / АВАРИЯ ДАВЛЕНИЯ / TILT ────────────────────────────
-  if (!systemOn || isLocked || overpressureLock || tiltLock || leakLock) {
-    if (tiltLock && !isLocked) {
+  if (!systemOn || isLocked || overpressureLock || tiltLock || overheatLock || leakLock) {
+    if ((tiltLock || overheatLock) && !isLocked) {
       // TILT принудительно блокирует, чтобы пользователь увидел причину
       isLocked = true;
     }
@@ -3472,7 +3523,8 @@ void loop() {
   // режиме. ⚡ v6.2: + неисправный датчик давления (давление неизвестно — в т.ч. в
   // ручном режиме) и защёлка сильной утечки. ⚡ v6.3: + отказ MPU6050 в работе (наклон
   // неизвестен — как неисправный датчик давления; клапан и продувки не трогаем).
-  if (!systemOn || isLocked || tiltLock || overpressureLock || isPurging ||
+  if (pressureFault || mpuFault) { manualGasActive = false; needValve = false; }
+  if (!systemOn || isLocked || tiltLock || overpressureLock || overheatLock || isPurging ||
       pressureFault || leakLock || mpuFault) needElectro = false;
   if (needElectro != electroOn) electroLastSwitch = now;
 

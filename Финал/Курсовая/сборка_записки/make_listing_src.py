@@ -6,8 +6,8 @@ sys.stdout.reconfigure(encoding='utf-8')
 
 SRC = r'S:\Projects\1Electrolizer\Финал'
 DST = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'листинг')
-BRAIN = ['H2_Brain_v5.ino', 'h2_protocol.h', 'lcd2004_i2c.h', 'h2_oled.h', 'h2_sound.h', 'h2_events.h', 'build_opt.h']
-REMOTE = ['H2_Remote_v5.ino', 'h2_protocol.h', 'h2_oled.h', 'remote_game.h']
+BRAIN = ['H2_Brain_v5.ino', 'h2_protocol.h', 'lcd2004_i2c.h', 'h2_oled.h', 'h2_sound.h', 'h2_events.h', 'h2_led.h', 'build_opt.h']
+REMOTE = ['H2_Remote_v5.ino', 'h2_protocol.h', 'h2_oled.h']
 
 WEB = re.compile(r'веб|Веб|ВЕБ|web|Web|WEB|Wi-?Fi|WI-FI|WIFI|браузер|телефон|смартфон|(?<![A-Za-z])OTA(?![A-Za-z])|captive|CAPTIVE|'
                  r'https?:|WebSocket|websocket|эндпоинт|endpoint|JSON|/status|/snd|/log|/settime|/calibrate|'
@@ -97,10 +97,10 @@ HEADER = r'''/*
  *  ПОДКЛЮЧЕНИЕ (см. схему электрическую принципиальную)
  *  ----------------------------------------------------
  *    Радиомодуль nRF24L01+ (SPI): CE – GPIO4, CSN – GPIO5, SCK – GPIO18,
- *        MISO – GPIO19, MOSI – GPIO23, питание 3,3 В, конденсатор 470 мкФ.
+ *        MISO – GPIO19, MOSI – GPIO23, питание 3,3 В (фильтр C1 470 мкФ на шине 5 В).
  *    Шина I2C: SDA – GPIO21, SCL – GPIO22; датчик наклона MPU-6050 (0x68),
- *        индикатор LCD2004 с PCF8574 (0x27/0x3F) через преобразователь
- *        уровней BSS138 или индикатор SSD1306 (0x3C).
+ *        индикатор LCD2004 с PCF8574 (0x27/0x3F) с подтяжкой шины к 3,3 В
+ *        или индикатор SSD1306 (0x3C).
  *    Транзисторный ключ электролизера – GPIO32 (активный высокий уровень,
  *        резистор 10 кОм затвор – общий провод).
  *    Модуль реле: выводной вентилятор – GPIO25, клапан – GPIO26,
@@ -108,8 +108,8 @@ HEADER = r'''/*
  *    Звуковой излучатель – GPIO16.
  *    Кнопки (INPUT_PULLUP): SB1 «Питание» – GPIO13, SB2 «Блокировка» – GPIO14,
  *        SB3 «Продувка» – GPIO33.
- *    Светодиоды: HL1 «Питание» – GPIO17, HL2 «Блокировка» – GPIO12,
- *        HL3 «Режим» – GPIO2.
+ *    Светодиоды: VD1 «Блокировка» – GPIO12, VD2 «Питание» – GPIO17,
+ *        VD3 «Режим» – GPIO2.
  *    Датчик давления 0–10 бар (0,5–4,5 В) через делитель 10/20 кОм – GPIO36.
  *    Датчик температуры DS18B20 (1-Wire, 4,7 кОм к 3,3 В) – GPIO15.
  *
@@ -129,9 +129,10 @@ HEADER = r'''/*
  *  ЗАЩИТЫ
  *  ------
  *    Давление выше 6,8 бар, наклон корпуса более 30°, неисправность датчика
- *    давления или утечка – отключение ключа и реле, блокировка до сброса
- *    кнопкой «Блокировка», звуковой сигнал с повтором каждые 15 с.
- *    Перегрев (75 °C и выше) – предупреждение и включение выводного вентилятора.
+ *    давления или утечка – отключение ключа и реле клапана/поджига, блокировка
+ *    до сброса кнопкой «Блокировка», звуковой сигнал с повтором каждые 15 с.
+ *    Перегрев (порог вентилятора + 10 °C) – сброс давления, блокировка и работа
+ *    выводного вентилятора.
  *    Настройки хранятся во Flash-памяти (NVS) с контрольной суммой CRC-16.
  * =====================================================================================
  */'''
@@ -152,24 +153,25 @@ REMOTE_HEADER = r'''/*
  *  ПОДКЛЮЧЕНИЕ (см. схему электрическую принципиальную)
  *  ----------------------------------------------------
  *    Радиомодуль nRF24L01+ (SPI): CE – GPIO4, CSN – GPIO5, SCK – GPIO18,
- *        MISO – GPIO19, MOSI – GPIO23, питание 3,3 В, конденсатор 470 мкФ.
+ *        MISO – GPIO19, MOSI – GPIO23, питание 3,3 В (фильтр C2 470 мкФ на шине 5 В).
  *    Индикатор SSD1306 (I2C): SDA – GPIO21, SCL – GPIO22.
- *    Кнопки (INPUT_PULLUP): SB4 «Питание» – GPIO16, SB5 «Блокировка» – GPIO17,
- *        SB6 «Мелодия» – GPIO34 (резистор 10 кОм к 3,3 В), SB7 «Импульс газа» –
- *        GPIO25, SB8 «Ручная подача газа» – GPIO26, SB9 «Поджиг» – GPIO27,
- *        SB10 «Давление +0,5 бар» – GPIO32, SB11 «Давление –0,5 бар» – GPIO33.
- *    Светодиоды: HL4 «Передача» – GPIO14, HL5 «Питание» – GPIO13,
- *        HL6 «Связь» – GPIO12.
+ *    Кнопки (INPUT_PULLUP): SB4 «Мелодия» – GPIO34 (резистор 10 кОм к 3,3 В),
+ *        SB5 «Импульс газа» – GPIO25, SB6 «Ручная подача газа» – GPIO26,
+ *        SB7 «Поджиг» – GPIO27, SB8 «Давление +0,5 бар» – GPIO32,
+ *        SB9 «Давление –0,5 бар» – GPIO33, SB10 «Блокировка» – GPIO17,
+ *        SB11 «Питание» – GPIO16.
+ *    Светодиоды: VD4 «Передача» – GPIO14, VD5 «Питание» – GPIO13,
+ *        VD6 «Связь» – GPIO12.
  *    Звуковой излучатель – GPIO2.
  *
  *  РАБОТА
  *  ------
- *    Кнопка SB4: одно нажатие – вкл./выкл. установки, двойное – продувка до нуля.
- *    Кнопка SB5: короткое нажатие – блокировка, удержание 1 с – отключение звука
- *    тревоги. Светодиод HL6 после включения мигает 4 с с частотой 2 Гц, затем горит
+ *    Кнопка SB11: одно нажатие – вкл./выкл. установки, двойное – продувка до нуля.
+ *    Кнопка SB10: короткое нажатие – блокировка, удержание 1 с – отключение звука
+ *    тревоги. Светодиод VD6 после включения мигает 4 с с частотой 2 Гц, затем горит
  *    при наличии связи и мигает 1 Гц при ее отсутствии. При потере связи на 5 с
  *    выполняется переход на следующий частотный канал (76, 100, 120). Выход из
- *    режима глубокого сна – кнопками SB6 и SB11.
+ *    режима глубокого сна – кнопками SB4 и SB9.
  * =====================================================================================
  */'''
 
@@ -209,8 +211,9 @@ def brain():
     i = section_head(L, 'ФОРМИРОВАНИЕ JSON СОСТОЯНИЯ'); j = section_head(L, 'ЗВУКОВЫЕ СОБЫТИЯ'); del L[i:j]
     i = section_head(L, 'ВЕБ — строгий разбор'); j = section_head(L, '//  SETUP'); del L[i:j]
     cut(L, '// ⚡ v6.1: очередь команд веба', 'if (!webCmdQueue) Serial.println')
+    drop(L, 'if (!radioMutex) Serial.println')
     L[idx(L, 'работа только через веб-интерфейс')] = \
-        '  } else { radioOk = false; Serial.println("NRF24: FAIL — радиоканал недоступен"); }'
+        '  } else { radioOk = false; }'
     cut(L, '  // Wi-Fi AP', 'Serial.println("WebServer + WebSocket: OK')
     drop(L, 'lastWsHeartbeat = millis();')
     i = idx(L, 'static bool wasOta = false;'); j = idx(L, '// ⚡ v6.0: звуковые события', i); L[i:j] = ['']
@@ -223,6 +226,8 @@ def brain():
 
     p = os.path.join(d, 'h2_sound.h'); L = rd(p)
     i = section_head(L, '//  HTTP /snd/*'); del L[i:]
+    j_ledc = idx(L, 'if (!ledcAttach(PIN_BUZZER, 2000, 10))')
+    L[j_ledc:j_ledc + 2] = ['  ledcAttach(PIN_BUZZER, 2000, 10);']
     L = [s.replace(' || otaInProgress', '') for s in L]
     L = [re.sub(r'\s*wsStateChanged\s*=\s*true;(\s*//.*)?', '', s) for s in L]
     wr(p, strip_comments(fix(L), 'h2_sound.h'))
@@ -231,6 +236,15 @@ def brain():
     i = idx(L, 'void evtRegisterHttp() {'); del L[i:]
     L = [re.sub(r'\s*wsStateChanged\s*=\s*true;(\s*//.*)?', '', s) for s in L]
     wr(p, strip_comments(L, 'h2_events.h'))
+
+    p = os.path.join(d, 'h2_led.h'); L = rd(p)
+    for s in ('#include <ESPAsyncWebServer.h>', 'extern AsyncWebServer server;', 'extern volatile bool wsStateChanged;'):
+        drop(L, s)
+    i = idx(L, '// ── HTTP API (/led/cfg, /led/set)')
+    j = idx(L, '#endif // H2_LED_H', i)
+    del L[i:j]
+    L = [re.sub(r'\s*wsStateChanged\s*=\s*true;(\s*//.*)?', '', s) for s in L]
+    wr(p, strip_comments(L, 'h2_led.h'))
 
     for f in ('h2_protocol.h', 'lcd2004_i2c.h', 'h2_oled.h'):
         p = os.path.join(d, f); wr(p, strip_comments(rd(p), f))

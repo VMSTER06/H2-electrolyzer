@@ -46,9 +46,11 @@ FORBID = [(r'\bузл\w*', 'слово «узлы» (преподаватель)
           (r'Wi-?Fi|Bluetooth', 'Wi-Fi/Bluetooth'), (r'\bпульт\w*', 'старое название «пульт»'),
           (r'\bмозг\w*', 'старое название «мозг»'), (r'блок\w* управлени', 'старое название «блок управления»'),
           (r'\bмы\b|\bнаш\w*', 'изложение от первого лица'), (r'\bU ?пит\b(?!.*\|)', '«Uпит» в тексте')]
+# веб-интерфейс и Wi-Fi допустимы только в абзаце о развитии проекта в заключении (указание преподавателя, КП5)
+plain_f = '\n'.join(x for x in plain.split('\n') if 'Дальнейшее развитие проекта' not in x)
 for pat, why in FORBID:
-    for m in re.finditer(pat, plain, re.I if 'Wi' not in pat else 0):
-        ctx = plain[max(0, m.start() - 30):m.end() + 20].replace('\n', ' ')
+    for m in re.finditer(pat, plain_f, re.I if 'Wi' not in pat else 0):
+        ctx = plain_f[max(0, m.start() - 30):m.end() + 20].replace('\n', ' ')
         rem('преподаватель', f'{why}: …{ctx}…')
 for m in re.finditer(r'(?<![\d.,])\d+,\d{3,}(?![\d])', plain):
     rem('преподаватель', f'больше 2 знаков после запятой: …{plain[max(0, m.start() - 25):m.end() + 5]}…'.replace('\n', ' '))
@@ -156,22 +158,24 @@ for name in ('full', 'kp3'):
         elif l.startswith('ПОСМОТРЕТЬ'): sec = warn
         elif l.startswith('  ') and l.strip() != 'нет' and sec: sec(f'PDF {name}', l.strip())
     txt = run([os.path.join(POP, 'pdftotext.exe'), p, '-'])
-    cut = txt.find('\nЛистинг программ\n')          # заголовок приложения Е (не строка содержания)
+    cut = txt.find('\nИсходный текст программы\n', max(0, txt.find('ПРИЛОЖЕНИЕ Е')))   # заголовок приложения Е
+    fut = txt.find('Дальнейшее развитие проекта')    # абзац о развитии: веб и Wi-Fi разрешены (КП5)
     for pat, why in FORBID[:6]:
         old = 0
         for m in re.finditer(pat, txt, re.I if 'Wi' not in pat else 0):
             ctx = txt[max(0, m.start() - 30):m.end() + 20].replace('\n', ' ')
             if 'http' in ctx or 'Режим доступа' in ctx: continue
+            if fut >= 0 and fut <= m.start() < fut + 1500 and not why.startswith('старое'): continue
             if cut > 0 and m.start() > cut and why.startswith('старое'): old += 1; continue
             rem(f'PDF {name}', f'{why}: …{ctx}…')
         if old: warn(f'PDF {name}', f'в комментариях листинга {why}: {old} раз')
 
 # ── 4. обозначения ──────────────────────────────────────────────────────────────
-DESIG = r'(?<![-\w])(?:A|BK|BP|C|DD|GB|HA|HG|HL|K|M|R|SA|SB|XP)\d{1,2}'
+DESIG = r'(?<![-‑\w\u200b])(?:A|BK|BP|C|DD|GB|HA|HG|K|M|R|SA|SB|VD|XP|XS)[1-9]\d?'
 def expand(s):
     res = set()
     for part in re.split(r',\s*', s):
-        m = re.match(r'([A-Z]+)(\d+)[–-]([A-Z]+)?(\d+)$', part.strip())
+        m = re.match(r'([A-Z]+)(\d+)(?:[–-]|\.\.\.|…)([A-Z]+)?(\d+)$', part.strip())
         if m: res |= {f'{m.group(1)}{k}' for k in range(int(m.group(2)), int(m.group(4)) + 1)}
         elif re.match(DESIG + '$', part.strip()): res.add(part.strip())
     return res
@@ -185,6 +189,7 @@ TXT = set()
 # координаты зон схемы («по координатам B18», «K04, лист 1») — не обозначения элементов
 plain_d = re.sub(r'координат\w*(?:\s+[A-Z]\d\d(?:\s+(?:и|первого|второго|листа|на|обоих|листах)|,)*)+', ' ', plain)
 plain_d = re.sub(r'\b[A-Z]\d\d, лист \d', ' ', plain_d)
+plain_d = re.sub(r'винт\w*\s+M\d', ' ', plain_d)   # раздел 6: винты M2, M3 — не вентиляторы
 for m in re.finditer(r'\b(' + DESIG + r')(?:[–-](' + DESIG + r'))?\b', plain_d):
     TXT |= expand(m.group(0)) if m.group(2) else {m.group(1)}
 e2 = json.load(io.open(os.path.join(HERE, 'чертежи', 'e2_a3.json'), encoding='utf-8'))
@@ -208,7 +213,7 @@ E1txt = ' '.join(it.get('text', '') for it in e1['items'])
 if re.search(r'U ?пит|питани|\d ?В\b|аккумул', E1txt): rem('Э1', 'на Э1 есть питание (преподаватель: без питания)')
 for it in e2['items']:
     t = it.get('text', '')
-    if re.search(r'\d+(,\d+)? ?В\b', t) and 'питания' not in t and not t.startswith('+') and 'бар' not in t:
+    if re.search(r'\d+(,\d+)? ?В\b', t) and 'питания' not in t and 'Аккумулятор' not in t and not t.startswith('+') and 'бар' not in t:
         rem('Э2', f'вольты вне блока питания: {t!r}')
     if re.search(r'Примечани|U ?пит', t): rem('Э2', f'примечание/Uпит на Э2: {t!r}')
 sig = [it['text'] for it in e2['items'] if it.get('t') == 'text' and re.search(r'GPIO|SPI|I2C|ШИМ|1-Wire', it.get('text', ''))]
@@ -262,7 +267,7 @@ except ImportError:
 # ── 8. комплект ─────────────────────────────────────────────────────────────────
 pp = os.path.join(HERE, '_sheets', 'doc_Д1.pages')
 if 'full' in pdfpages:
-    total = pdfpages['full'] + 2                    # + титульный лист и лист задания
+    total = pdfpages['full'] + 3                    # + титульный лист (1) и 2 стр. задания (п. 1.2.9 СТП)
     d1 = rd(pp).strip() if os.path.exists(pp) else '?'
     if d1 != str(total): rem('Д1', f'в Д1 записка {d1} с., а фактически {total} с. (draw_docs.py ../_sheets/doc {total})')
     readme = os.path.join(G, 'ПРОЧТИ.txt')

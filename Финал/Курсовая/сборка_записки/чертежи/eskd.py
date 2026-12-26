@@ -4,7 +4,7 @@ frame 20/5/5/5 mm, designation box rotated 180° in the top-left corner, GOST 2.
 from PIL import Image, ImageDraw, ImageFont
 import math
 
-DPI = 300
+DPI = 400
 K = DPI / 25.4
 FONT_I = 'C:/Windows/Fonts/ariali.ttf'
 FONT_R = 'C:/Windows/Fonts/arial.ttf'
@@ -20,16 +20,30 @@ def font(h, italic=True):
 LW_MAIN, LW_THIN, LW_LINE = 0.7, 0.25, 0.35
 
 
+# Файлы в _sheets иногда кратко заняты (антивирус, синхронизация) — Errno 22/13 при записи.
+# Любая запись изображения повторяется до 10 раз с паузой 1 с.
+def _retry_save(orig):
+    def save(self, fp, *a, **k):
+        import time
+        for i in range(10):
+            try: return orig(self, fp, *a, **k)
+            except OSError:
+                if i == 9 or not isinstance(fp, str): raise
+                time.sleep(1)
+    return save
+if not getattr(Image.Image.save, '_h2_retry', False):
+    Image.Image.save = _retry_save(Image.Image.save); Image.Image.save._h2_retry = True
+
 class Sheet:
     def __init__(self, w, h):
         self.w, self.h = w, h
-        self.img = Image.new('RGB', (int(round(w * K)), int(round(h * K))), 'white')
+        self.img = Image.new('L', (int(round(w * K)), int(round(h * K))), 255)
         self.d = ImageDraw.Draw(self.img)
         self.fx, self.fy, self.fw, self.fh = 20.0, 5.0, w - 25.0, h - 10.0
 
     # ---------- basic ----------
     def P(self, x, y):
-        return (x * K, y * K)
+        return (int(round(x * K)), int(round(y * K)))
 
     def line(self, pts, lw=LW_LINE, dash=None):
         pts = [self.P(*p) for p in pts]
@@ -59,7 +73,8 @@ class Sheet:
         if dash:
             self.line([(x, y), (x + w, y), (x + w, y + h), (x, y + h), (x, y)], lw, dash)
         else:
-            self.d.rectangle([x * K, y * K, (x + w) * K, (y + h) * K], outline='black', width=max(1, int(round(lw * K))))
+            x0, y0 = self.P(x, y); x1, y1 = self.P(x + w, y + h)
+            self.d.rectangle([x0, y0, x1, y1], outline='black', width=max(1, int(round(lw * K))))
 
     def text(self, x, y, s, h=3.5, anchor='mm', italic=True):
         f = font(h, italic)
@@ -92,7 +107,6 @@ class Sheet:
 
     # ---------- frame ----------
     def frame(self, designation, box=True):
-        self.d.rectangle([0, 0, self.img.size[0] - 1, self.img.size[1] - 1], outline='black', width=2)
         self.rect(self.fx, self.fy, self.fw, self.fh, LW_MAIN)
         if not box: return
         # designation box rotated 180° (ESKD graph 26) in the top-left corner
@@ -103,7 +117,7 @@ class Sheet:
             h -= 0.1
         pad = int(LW_MAIN * K) + 2
         tw, th = int(bw * K) - 2 * pad, int(bh * K) - 2 * pad
-        tmp = Image.new('RGB', (tw, th), 'white')
+        tmp = Image.new('L', (tw, th), 255)
         ImageDraw.Draw(tmp).text((tw / 2, th / 2), designation, fill='black', font=font(h), anchor='mm')
         self.img.paste(tmp.rotate(180), (int(bx * K) + pad, int(by * K) + pad))
 
@@ -134,7 +148,7 @@ class Sheet:
         return f'{r}{c:02d}'
 
     # ---------- title blocks ----------
-    def _left_part(self, sx, sy, rows_top, roles, names):
+    def _left_part(self, sx, sy, rows_top, roles, names, dates=None):
         """left 65 mm of a title block: rows_top rows above the header, header, then role rows"""
         n_rows = rows_top + 1 + len(roles)
         H = 5 * n_rows
@@ -152,6 +166,8 @@ class Sheet:
             yy = sy + 5 * (rows_top + 1 + i) + 2.5
             if r: self.text_fit(sx + 0.7, yy, 16, r, 2.5, 'lm')
             if n: self.text_fit(sx + 17.7, yy, 22, n, 2.5, 'lm')
+            if dates and i < len(dates) and dates[i]:
+                self.text_fit(sx + 60.0, yy, 9.2, dates[i], 2.4)
 
     def stamp_form1(self, st, full=True):
         """185×55; full=True: GOST 2.104 form 1 with Лит./Масса/Масштаб (Э2, Э3 in the sample),
@@ -161,7 +177,9 @@ class Sheet:
         self.rect(sx, sy, 185, 55, LW_MAIN)
         roles = ['Разраб.', 'Пров.', 'Т.контр.', 'Реценз.', 'Н.контр.', 'Утв.'] if full else ['Разраб.', 'Пров.', '', '', '', '']
         self._left_part(sx, sy, 4, roles,
-                        [st.get('developer', ''), st.get('checker', ''), '', '', st.get('normcontrol', ''), st.get('approved', '')])
+                        [st.get('developer', ''), st.get('checker', ''), '', '', st.get('normcontrol', ''), st.get('approved', '')],
+                        dates=[st.get('date', '24.11') if st.get('developer') else '',
+                               st.get('date', '24.11') if st.get('checker') else '', '', '', '', ''])
         self.line([(sx + 65, sy + 15), (sx + 185, sy + 15)], LW_MAIN)
         self.text_fit(sx + 125, sy + 7.5, 116, st['designation'], 7.0)
         self.line([(sx + 135, sy + 15), (sx + 135, sy + 55)], LW_MAIN)
@@ -203,7 +221,9 @@ class Sheet:
         if st.get('sheets') == '1': st = dict(st, sheet='')
         self.rect(sx, sy, 185, 40, LW_MAIN)
         self._left_part(sx, sy, 2, ['Разраб.', 'Пров.', '', 'Н.контр.', 'Утв.'],
-                        [st.get('developer', ''), st.get('checker', ''), '', st.get('normcontrol', ''), st.get('approved', '')])
+                        [st.get('developer', ''), st.get('checker', ''), '', st.get('normcontrol', ''), st.get('approved', '')],
+                        dates=[st.get('date', '24.11') if st.get('developer') else '',
+                               st.get('date', '24.11') if st.get('checker') else '', '', '', ''])
         self.line([(sx + 65, sy + 15), (sx + 185, sy + 15)], LW_MAIN)
         self.text_fit(sx + 125, sy + 7.5, 116, st['designation'], 7.0)
         self.line([(sx + 135, sy + 15), (sx + 135, sy + 40)], LW_MAIN)
@@ -235,7 +255,7 @@ class Sheet:
         return sy
 
     # ---------- UGO ----------
-    def module(self, x, y, w, left, right, title, desig, pitch=6.0, top=6.0, fw=13.0, zone=True, h=None, pin_h=2.6, pinnum=True):
+    def module(self, x, y, w, left, right, title, desig, pitch=6.0, top=6.0, fw=13.0, zone=True, h=None, pin_h=2.6, pinnum=True, pinnums=None):
         """ESKD module: left pin field, central field (function + designator + zone), right pin field.
         Returns dict pin name -> (x, y) of the outer pin end."""
         n = max(len(left), len(right), 1)
@@ -246,7 +266,7 @@ class Sheet:
         cx = x + (fw if left else 0); cw = w - (fw if left else 0) - (fw if right else 0)
         self.text_fit(cx + cw / 2, y + 4.5, cw - 1, title, 3.0)
         if zone and hasattr(self, 'grid'):
-            self.text(cx + cw / 2, y + H - 6.5, self.zone(x + w / 2, y + H / 2) + '\n' + desig, 2.8)
+            self.text(cx + cw / 2, y + H - 6.5, self.zone(x + 0.5, y + 0.5) + '\n' + desig, 2.8)
         else:
             self.text(cx + cw / 2, y + H - 4, desig, 3.0)
         pins = {}
@@ -256,14 +276,16 @@ class Sheet:
             if p:
                 self.text_fit(x + 0.8, yy, fw - 1.2, p, pin_h, 'lm')
                 k += 1
-                if pinnum: self.text(x - 0.8, yy - 1.5, f'{k:02d}', 2.3, 'rm')
+                num = pinnums[p] if (pinnums and p in pinnums) else k
+                if pinnum: self.text(x - 0.8, yy - 1.5, f'{num:02d}', 2.3, 'rm')
             pins[p] = (x, yy)
         for i, p in enumerate(right):
             yy = y + top + (i + 0.5) * pitch
             if p:
                 self.text_fit(x + w - 0.8, yy, fw - 1.2, p, pin_h, 'rm')
                 k += 1
-                if pinnum: self.text(x + w + 0.8, yy - 1.5, f'{k:02d}', 2.3, 'lm')
+                num = pinnums[p] if (pinnums and p in pinnums) else k
+                if pinnum: self.text(x + w + 0.8, yy - 1.5, f'{num:02d}', 2.3, 'lm')
             pins[p] = (x + w, yy)
         return pins, H
 
@@ -297,29 +319,35 @@ class Sheet:
         self.line([(x - 2.5, b), (x + 2.5, b)])
         self.line([(x, y + 9), (x, y + 13)])
         if led:
-            for dy in (5.0, 7.5):
-                self.arrow(x + 2.0, y + dy, x + 5.0, y + dy - 2.5, 1.4, True, half=0.26)
-                self.line([(x + 2.0, y + dy), (x + 5.0, y + dy - 2.5)])
-        if label: self.text(x + (6 if led else 4), y + 7, label, 2.6, 'lm')
+            # УГО светодиода — в кружке (замечание руководителя), излучение наружу
+            cy = y + 6.5; r = 4.6
+            self.d.ellipse([self.P(x - r, cy - r), self.P(x + r, cy + r)], outline='black', width=max(1, int(LW_LINE * K)))
+            for dy in (-1.2, 1.6):
+                self.line([(x + 4.7, cy + dy), (x + 8.1, cy + dy - 2.9)], LW_THIN)
+                self.arrow(x + 4.7, cy + dy, x + 8.1, cy + dy - 2.9, 1.8, filled=False, lw=LW_THIN, half=math.radians(22))
+        if label: self.text(x + (9.0 if led else 4), y + 7.5, label, 2.6, 'lm')
         return (x, y + 13)
 
-    def ground(self, x, y):
-        self.line([(x, y), (x, y + 2.5)]); self.line([(x - 3, y + 2.5), (x + 3, y + 2.5)], 0.45)
+    def ground(self, x, y, lead=4.5):
+        self.line([(x, y), (x, y + lead)]); self.line([(x - 3, y + lead), (x + 3, y + lead)], 0.45)
 
     def supply(self, x, y, label, up=True):
-        """power net label: short line with an arrow and the voltage"""
+        """power net label: short line with an open 30° arrow ('прозрачные крылышки') and the voltage"""
         if up:
-            self.line([(x, y), (x, y - 4)]); self.arrow(x, y, x, y - 4, 1.8, half=math.radians(15))
-            self.text(x, y - 6, label, 2.6)
+            self.line([(x, y), (x, y - 5.0)])
+            self.arrow(x, y, x, y - 5.0, 3.2, filled=False, lw=LW_THIN, half=math.radians(15))
+            self.text(x, y - 7.2, label, 2.6)
         else:
-            self.line([(x, y), (x, y + 4)]); self.arrow(x, y, x, y + 4, 1.8, half=math.radians(15))
-            self.text(x, y + 6.5, label, 2.6)
+            self.line([(x, y), (x, y + 5.0)])
+            self.arrow(x, y, x, y + 5.0, 3.2, filled=False, lw=LW_THIN, half=math.radians(15))
+            self.text(x, y + 7.4, label, 2.6)
 
     def button(self, x, y, label=''):
         """normally open push button, vertical, (x, y) top terminal; returns bottom terminal"""
         self.line([(x, y), (x, y + 4)]); self.line([(x, y + 10), (x, y + 14)])
         self.line([(x, y + 10), (x - 3.0, y + 4.8)])
         self.line([(x - 4.5, y + 7.2), (x - 1.6, y + 7.2)]); self.line([(x - 4.5, y + 6.0), (x - 4.5, y + 8.4)])
+        self.text(x + 0.8, y + 1.8, '1', 2.3, 'lm'); self.text(x + 0.8, y + 12.2, '2', 2.3, 'lm')   # номера контактов
         if label: self.text(x + 2.0, y + 7, label, 2.6, 'lm')
         return (x, y + 14)
 
@@ -335,13 +363,16 @@ class Sheet:
         return (cx + 2.2, y - 7), (cx + 2.2, y + 7)
 
     def buzzer(self, x, y, label=''):
-        """sound emitter HA (ГОСТ 2.741, simplified): rectangle with a horn, (x, y) top terminal; returns bottom"""
-        self.line([(x, y), (x, y + 3)]); self.rect(x - 2.5, y + 3, 5, 6)
-        self.d.polygon([self.P(x + 2.5, y + 4), self.P(x + 6, y + 1.5), self.P(x + 6, y + 10.5), self.P(x + 2.5, y + 8)],
-                       outline='black', width=max(1, int(LW_LINE * K)))
-        self.line([(x, y + 9), (x, y + 12)])
-        if label: self.text(x + 7.5, y + 6, label, 2.6, 'lm')
-        return (x, y + 12)
+        """звуковой излучатель HA: прямоугольник с рупором справа, оба вывода слева; (x, y) — вывод 1,
+        возвращает вывод 2 (на 5 мм ниже и на 4 мм левее, для земли)"""
+        self.line([(x, y), (x + 5, y)]); self.line([(x + 5, y + 5), (x + 1, y + 5)])
+        self.rect(x + 5, y - 1.5, 4, 8)
+        # рупор — тремя отрезками: общая с прямоугольником грань рисуется один раз (иначе выходит толстой)
+        w = max(1, int(round(LW_LINE * K))); c = (w - 1) / 2.0 / K
+        self.line([(x + 9 - c, y - 1.5 + c), (x + 13 - c, y - 4), (x + 13 - c, y + 9), (x + 9 - c, y + 6.5 - c)])
+        self.text(x + 3.2, y - 1.5, '1', 2.3); self.text(x + 3.2, y + 3.5, '2', 2.3)
+        if label: self.text(x + 14.5, y + 2.5, label, 2.6, 'lm')
+        return (x + 1, y + 5)
 
     def motor(self, x, y, label=''):
         """motor M, vertical, (x, y) top terminal; returns bottom terminal"""
@@ -363,6 +394,7 @@ class Sheet:
         self.line([(x, y), (x + 4, y)]); self.line([(x + 10, y), (x + 14, y)])
         self.line([(x + 4, y), (x + 10.2, y - 3.2)])
         if label: self.text(x + 7, y - 5.5, label, 2.6)
+        self.text(x + 2, y - 1.6, '1', 2.3); self.text(x + 12, y - 1.6, '2', 2.3)   # номера контактов
         return (x + 14, y)
 
     def conn_table(self, x, y, desig, rows, title_w=12, w1=12, w2=22):
@@ -391,6 +423,32 @@ class Sheet:
                 self.text(x1 + 2.6, (y1 + y2) / 2, num, 2.6, 'lm')
 
     def save(self, png, pdf=None):
-        self.img.save(png, dpi=(DPI, DPI))
+        # файл может быть кратко занят (антивирус, синхронизация) — повтор записи
+        import time
+        if png:
+            for k in range(10):
+                try: self.img.save(png, dpi=(DPI, DPI), optimize=True); break
+                except OSError:
+                    if k == 9: raise
+                    time.sleep(1)
         if pdf:
-            self.img.save(pdf, 'PDF', resolution=DPI)
+            save_lossless_pdf(pdf, [self])
+
+
+def save_lossless_pdf(pdf_path, sheets):
+    """Сохраняет список Sheet в PDF без потерь (FlateDecode PNG через PyMuPDF, без JPEG-размытия)."""
+    import io, time, fitz
+    doc = fitz.open()
+    for sh in sheets:
+        buf = io.BytesIO()
+        sh.img.save(buf, format='PNG', dpi=(DPI, DPI), optimize=True)
+        w_pt = sh.w * 72.0 / 25.4
+        h_pt = sh.h * 72.0 / 25.4
+        page = doc.new_page(width=w_pt, height=h_pt)
+        page.insert_image(fitz.Rect(0, 0, w_pt, h_pt), stream=buf.getvalue())
+    for k in range(10):
+        try: doc.save(pdf_path, deflate=True); break
+        except OSError:
+            if k == 9: raise
+            time.sleep(1)
+    doc.close()

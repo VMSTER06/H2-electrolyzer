@@ -49,7 +49,7 @@ while ($i -le $d.Tables.Count) {
       $nt.Rows.Item(1).HeadingFormat = -1
       # продолжение – той же ширины и на том же месте, что и первая часть
       $nt.AllowAutoFit = 0
-      $nt.PreferredWidthType = $tb.PreferredWidthType; $nt.PreferredWidth = $tb.PreferredWidth
+      try { $nt.PreferredWidthType = $tb.PreferredWidthType; $nt.PreferredWidth = $tb.PreferredWidth } catch { }   # ширина таблицы не задана (9999999) — берём ширины столбцов ниже
       for ($c = 1; $c -le $tb.Rows.Item(1).Cells.Count; $c++) {
         $wc = $tb.Cell(1, $c).Width
         foreach ($rw in $nt.Rows) { $rw.Cells.Item($c).Width = $wc }

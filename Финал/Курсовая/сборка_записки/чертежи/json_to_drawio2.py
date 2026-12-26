@@ -78,7 +78,7 @@ def build2(path, kind):
             x, y = T(it['x'], it['y']); w, h = it['w'] * kx, it['h'] * ky
             if t == 'box':
                 pg.box(it.get('text', ''), x, y, w, h, lwL, it.get('size', 12))
-                if zone: pg.text(zone(x + w / 2, y + h / 2), x + w - 12, y + h - 4.5, 11.5, 4, 6.5, align='right', italic=True)
+                if zone: pg.text(zone(x + 0.5, y + 0.5), x + w - 12, y + h - 4.5, 11.5, 4, 6.5, align='right', italic=True)
             elif t == 'dash':
                 pg.rect(x, y, w, h, lwL, extra='dashed=1;dashPattern=10 3 1.5 3;')
             else:

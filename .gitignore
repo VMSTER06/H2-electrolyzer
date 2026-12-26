@@ -1,6 +1,51 @@
 # GitHub не принимает файлы > 100 МБ
 Финал/Архив/Первый запуск/tools/arduino-ide_2.3.10_Windows_64bit.exe
-# временные файлы Office/Windows
+
+# Временные файлы Office/Windows и резервные копии
 ~$*
 Thumbs.db
 desktop.ini
+.DS_Store
+*.bak
+*.bak.*
+*.before_*
+*_before_*.py
+*_before_*.json
+
+# Android / Gradle кэши и локальные настройки
+**/.gradle/
+**/app/build/
+**/build/
+**/local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+**/.cxx/
+*.jks
+*.keystore
+keystore.properties
+*.p12
+
+# ESP32 / Arduino сборочные артефакты
+*.elf
+*.bin
+*.map
+
+# Python / IDE / логи
+**/__pycache__/
+*.py[cod]
+**/audit_deps/
+.venv/
+venv/
+.idea/
+*.iml
+.vscode/
+*.log
+.env
+
+.agents/
+.claude/
+**/_build/
+*.DNG
+*.dng

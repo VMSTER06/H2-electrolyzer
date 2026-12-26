@@ -51,6 +51,16 @@ PNG = {'E1n.png': f'{DES} Э1 Схема электрическая структ
        'E3_1.png': f'{DES} Э3 лист 1.png', 'E3_2.png': f'{DES} Э3 лист 2.png', 'pd1.png': f'{DES} ПД1 Схема программы (А3).png'}
 for s, d in PNG.items(): CP.append((os.path.join(SH, s), [os.path.join(ROOT, 'чертежи', d)]))
 CP.append((os.path.join(SH, 'stickers.pdf'), [os.path.join(G, '6_Наклейки в корпус (печать А4).pdf'), os.path.join(ROOT, 'чертежи', 'Наклейки в корпус.pdf')]))
+# КП5 — полная записка (разделы 1–6, заключение) и все приложения, только PDF (КП4 уже сдан и не меняется)
+K4 = '434701_Мурачев_ВК_КП5'
+K4DIRS = [os.path.join(G, '3_КП5_сдача', K4), os.path.join(ROOT, K4)]
+for x in K4DIRS: os.makedirs(x, exist_ok=True)
+for src, name in [(os.path.join(B, 'full.pdf'), 'Пояснительная записка.pdf'), (os.path.join(G, '4_Лист задания.pdf'), 'Лист задания.pdf'),
+                  (os.path.join(G, '4_Титульный лист.pdf'), 'Титульный лист.pdf')] + \
+                 [(os.path.join(SH, s), d) for s, d in APPX.items()] + \
+                 [(os.path.join(SH, 'pd1.pdf'), 'Приложение Д (Схема программы).pdf'), (os.path.join(SH, 'doc_Д1.pdf'), 'Приложение Ж (Ведомость документов).pdf')]:
+    CP.append((src, [os.path.join(x, name) for x in K4DIRS]))
+if e0 is not None: CP.append((lst, [os.path.join(x, 'Приложение Е (Исходный текст программы).pdf') for x in K4DIRS]))
 n = 0
 for src, dsts in CP:
     if not os.path.exists(src): print('нет источника', src); continue
@@ -62,4 +72,10 @@ with zipfile.ZipFile(z + '.tmp', 'w', zipfile.ZIP_DEFLATED) as Z:
     for f in sorted(os.listdir(d)):
         if f.endswith('.pdf'): Z.write(os.path.join(d, f), K3 + '/' + f)   # в архив — только PDF
 os.replace(z + '.tmp', z)
+d4 = K4DIRS[0]; z4 = d4 + '.zip'
+with zipfile.ZipFile(z4 + '.tmp', 'w', zipfile.ZIP_DEFLATED) as Z:
+    for f in sorted(os.listdir(d4)):
+        if f.endswith('.pdf'): Z.write(os.path.join(d4, f), K4 + '/' + f)
+os.replace(z4 + '.tmp', z4)
+print('КП5 zip:', len(zipfile.ZipFile(z4).namelist()), 'файлов')
 print(f'скопировано файлов: {n}; zip: {len(zipfile.ZipFile(z).namelist())} файлов')

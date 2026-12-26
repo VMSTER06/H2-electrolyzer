@@ -64,15 +64,15 @@ $stC.Font.Name = 'Courier New'; $stC.Font.Size = 10; $stC.Font.Bold = 0; $stC.Fo
 $pf = $stC.ParagraphFormat; $pf.Alignment = 0; $pf.FirstLineIndent = 0; $pf.LeftIndent = 0; $pf.LineSpacingRule = 0; $pf.SpaceBefore = 0; $pf.SpaceAfter = 0; $pf.WidowControl = 0
 $stC.NoSpaceBetweenParagraphsOfSameStyle = -1
 
-# ---------- footer with page number, numbering starts at 3 ----------
+# ---------- footer with page number, numbering starts at 4 ----------
 $sec = $doc.Sections.Item(1)
 $ft = $sec.Footers.Item(1)
 $ft.PageNumbers.RestartNumberingAtSection = -1
-$ft.PageNumbers.StartingNumber = 3
+$ft.PageNumbers.StartingNumber = 4
 $ft.PageNumbers.Add(2, -1) | Out-Null   # wdAlignPageNumberRight, first page too
 $bfSet = [System.Reflection.BindingFlags]::SetProperty
 [System.__ComObject].InvokeMember('RestartNumberingAtSection', $bfSet, $null, $ft.PageNumbers, [object[]]@($true))
-[System.__ComObject].InvokeMember('StartingNumber', $bfSet, $null, $ft.PageNumbers, [object[]]@([int]3))
+[System.__ComObject].InvokeMember('StartingNumber', $bfSet, $null, $ft.PageNumbers, [object[]]@([int]4))
 $ft.Range.Font.Name = 'Times New Roman'; $ft.Range.Font.Size = 14; $ft.Range.ParagraphFormat.Alignment = 2
 
 # ---------- helpers ----------
@@ -229,7 +229,7 @@ function EmitListing([string]$path) {
   $endPos = (LastPara).Range.End
   $r = $script:doc.Range($startPos, $endPos)
   $r.Style = $script:stC
-  $r.Font.Name = 'Courier New'; $r.Font.Size = 8
+  $r.Font.Name = 'Courier New'; $r.Font.Size = 11; $r.Font.Italic = 0; $r.Font.Bold = 0; $r.ParagraphFormat.RightIndent = 0; $r.ParagraphFormat.KeepWithNext = 0; $r.ParagraphFormat.WidowControl = 0
   $r.ParagraphFormat.Alignment = 0; $r.ParagraphFormat.FirstLineIndent = 0; $r.ParagraphFormat.LeftIndent = 0
   $r.ParagraphFormat.LineSpacingRule = 0; $r.ParagraphFormat.SpaceBefore = 0; $r.ParagraphFormat.SpaceAfter = 0
   NewPara
@@ -294,7 +294,7 @@ if ($lp.Range.Text.Trim().Length -eq 0 -and $script:doc.Paragraphs.Count -gt 1) 
 # ---------- finalize ----------
 $pn = $doc.Sections.Item(1).Footers.Item(1).PageNumbers
 [System.__ComObject].InvokeMember('RestartNumberingAtSection', $bfSet, $null, $pn, [object[]]@($true))
-[System.__ComObject].InvokeMember('StartingNumber', $bfSet, $null, $pn, [object[]]@([int]3))
+[System.__ComObject].InvokeMember('StartingNumber', $bfSet, $null, $pn, [object[]]@([int]4))
 "footer start number: " + $doc.Sections.Item(1).Footers.Item(1).PageNumbers.StartingNumber
 $doc.TablesOfContents.Item(1).Update()
 $doc.Repaginate()

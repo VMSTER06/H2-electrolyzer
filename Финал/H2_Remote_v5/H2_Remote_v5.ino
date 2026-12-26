@@ -155,7 +155,6 @@
 #include "h2_protocol.h"   // ⚡ общий протокол: CmdPacket/StatusPacket/TonePacket, типы
                            //    пакетов PKT_*, вывод звука SND_OUT_*, трубы, каналы,
                            //    MIN/MAX_TARGET_PRESSURE (единый для мозга и пульта)
-#include "remote_game.h"   // v6.3 + GAME: локальный динозаврик, без изменения протокола
 
 
 // ======================== ПИНЫ NRF24 ========================
@@ -244,12 +243,6 @@ const uint8_t SPRIO_BOOMER = 1;
 // ======================== OLED ========================
 H2Oled oled;                          // ⚡ v6.6: GyverOLED 128×64, адрес 0x3C
 bool oledOk = false;
-RemoteDino dino;
-DinoBestRecord dinoRecord;
-MelodyClicks melodyClicks;
-unsigned long lastGameDraw = 0;
-unsigned long lastRecordAttempt = 0;
-bool recordAttempted = false;
 
 
 // ======================== NRF24 ========================
@@ -332,7 +325,7 @@ bool r_ovLock()   { return remFlags2 & (1 << 1); }
 bool r_purgeShort(){return remFlags2 & (1 << 2); }
 bool r_tiltLock() { return remFlags2 & (1 << 3); }
 bool r_tiltCal()  { return remFlags2 & (1 << 4); }
-// flags2 bit5 — резерв (в v5 был выбор драйвера MOSFET/РЕЛЕ, в v6.0 убран)
+bool r_ledOn()    { return remFlags2 & F2_LED_ON; }    // ⚡ v6.8: адресная подсветка ВКЛ
 bool r_watchdog() { return remFlags2 & (1 << 6); }  // ⚡ v5.0: бак не набирает
 bool r_overheat() { return remFlags2 & (1 << 7); }  // ⚡ v5.0: перегрев
 bool r_psFault()  { return remExt & EXT_PSENS_FAULT; }  // ⚡ v6.2: датчик давления неисправен
@@ -342,6 +335,7 @@ bool r_maint()    { return remExt & EXT_MAINT_DUE; }
 bool r_tempFault(){ return remExt & EXT_TEMP_FAULT; }  // ⚡ v6.3: DS18B20 нет/неисправен — remTemp недостоверна
 bool r_tiltFault(){ return remExt & EXT_TILT_FAULT; }  // ⚡ v6.3: MPU6050 нет/неисправен — remTiltAngle недостоверен
 bool r_fanExh()   { return remFans   & (1 << 1); }  // ⚡ v6.0: выводной вентилятор вкл
+uint8_t r_ledEf() { uint8_t e = (remFans >> 4) & 0x0F; return e < LED_EF_COUNT ? e : 0; }  // ⚡ v6.8: эффект LED 0..7
 
 // ⚡ v6.0: разбор байта sound (громкость 0 = «не задана» → 10, как в протоколе)
 uint8_t normVolume(uint8_t v) { return (v == 0 || v > 10) ? 10 : v; }
@@ -398,6 +392,27 @@ unsigned long lastDispCheck    = 0;   // последняя проверка (т
 unsigned long lastDispDraw     = 0;   // время последней реальной перерисовки
 char          lastDispSig[110] = "";  // сигнатура отображаемых полей
 
+
+// ======================== ⚡ v6.8: МЕНЮ ЭФФЕКТОВ LED ========================
+bool          ledMenuOpen   = false;
+uint8_t       ledMenuIdx    = 0;
+unsigned long ledMenuMs     = 0;
+const unsigned long T_LED_MENU_TIMEOUT = 12000;
+const char* const LED_EF_NAMES[LED_EF_COUNT] = {
+  "Авто (сценарии)", "Шкала давления", "Радуга", "Дыхание",
+  "Огонь / Плазма",  "Комета",         "Статика", "Свой эффект"
+};
+
+void openLedMenu(unsigned long now) {
+  ledMenuOpen = true;
+  ledMenuIdx  = r_ledEf();
+  ledMenuMs   = now;
+  lastActivityMs = now;
+}
+
+void closeLedMenu() {
+  ledMenuOpen = false;
+}
 
 // =====================================================================================
 //  ⚡ v6.0: LED «СТАТУС/СВЯЗЬ»
@@ -686,63 +701,9 @@ void updateBoomer(unsigned long now) {
   soundBeginNote(sndSeq[0].f, sndSeq[0].d, now);
 }
 
-// Game never owns the control buttons, radio, alarm sound or sleep timer.
-// Any ordinary control returns to telemetry before sending its original command.
-void leaveGame(unsigned long now) {
-  melodyClicks.cancel();
-  if (!dino.active) return;
-  boomerPlaying = false;
-  if (sndSeq == MEL_BOOMER) soundStop();  // Brain tones/alarms retain their priority.
-  melodyClicks.suppressAfterExit(now);
-  dino.stop();
-  lastActivityMs = now;
-  lastDispCheck = now - T_DISPLAY_UPD;
-  lastDispDraw = now - 1000;
-  Serial.println("[GAME] EXIT: controls/telemetry");
-}
-
-void saveDinoBest() {
-  if (dino.best <= dinoRecord.saved()) return;
-  const unsigned long now = millis();
-  if (recordAttempted && now - lastRecordAttempt < 1000) return;
-  recordAttempted = true;
-  lastRecordAttempt = now;
-  Preferences storage;
-  if (dinoRecord.save(storage, dino.best)) {
-    Serial.printf("[GAME] BEST saved: %u\n", (unsigned)dino.best);
-    recordAttempted = false;
-  } else Serial.println("[GAME] BEST save failed; will retry");
-}
-
-bool gameAlarmActive() {
-  return brainOnline && (r_tiltLock() || r_ovLock() || r_psFault() ||
-    r_leakLock() || r_overheat() || r_watchdog() || r_ovWarn() ||
-    r_leakWarn() || r_tempFault() || r_tiltFault() || r_tiltCal() ||
-    r_purging() || r_purgeShort() || r_repulsor() || r_manual() || r_piezo());
-}
-
-void handleMelodyEvent(MelodyClicks::Event event, unsigned long now) {
-  if (event == MelodyClicks::DOUBLE) {
-    if (dino.active) {
-      leaveGame(now);
-    } else if (oledOk && !gameAlarmActive()) {
-      if (boomerPlaying) toggleBoomer(now);
-      dino.start(now);
-      lastGameDraw = now - 80;
-      Serial.println("[GAME] DINO: MELODY=jump/restart, double=exit");
-    } else {
-      Serial.println("[GAME] unavailable: OLED missing or priority status");
-    }
-  } else if (event == MelodyClicks::SINGLE) {
-    if (dino.active) dino.jump(now);
-    else toggleBoomer(now);
-  }
-}
-
 void handleMelodyPress(unsigned long now) {
   lastActivityMs = now;
-  handleMelodyEvent(melodyClicks.poll(now), now);
-  handleMelodyEvent(melodyClicks.press(now, !dino.active), now);
+  toggleBoomer(now);
 }
 
 
@@ -777,7 +738,6 @@ void updateLedTx(unsigned long now) {
 //  ОТПРАВКА КОМАНДЫ
 // =====================================================================================
 void sendCmd(uint8_t cmd, const char* label) {
-  leaveGame(millis());
   lastActivityMs = millis();   // ⚡ v5.0: любое нажатие сбрасывает таймер сна
   // ⚡ v6.0: щелчок через неблокирующий мини-плеер — отзвучит сам в loop
   if (s_clicks()) soundPlayLocal(MEL_CLICK, MEL_CLICK_LEN, SPRIO_CLICK);
@@ -819,10 +779,10 @@ void updateDisplay() {
   // ── 1. Нет связи с мозгом ───────────────────────────────────────────────
   if (!brainOnline) {
     oled.setTextSize(1);
-    oled.setCursor(0, 0);  oled.print("H2 ПУЛЬТ");
+    oled.setCursor(0, 0);  oled.print("H2 ДУ");
     oled.setCursor(80, 0); oled.print("RF:--");
     oled.drawLine(0, 9, 127, 9, SSD1306_WHITE);
-    oled.setCursor(0, 18); oled.print("МОЗГ НЕ ОТВЕЧАЕТ");
+    oled.setCursor(0, 18); oled.print("НЕТ СВЯЗИ");
     oled.setCursor(0, 30); oled.print("Проверь питание");
     oled.setCursor(0, 40); oled.print("и радиомодуль NRF24");
     oled.setCursor(0, 52); oled.printf("2 Мбит/с, канал %d", RF_CHANNELS[rfChannelIdx]);
@@ -833,12 +793,33 @@ void updateDisplay() {
   // ── 2. Мозг сейчас калибрует MPU6050 ───────────────────────────────────
   if (r_tiltCal()) {
     oled.setTextSize(1);
-    oled.setCursor(0, 0);  oled.print("H2 ПУЛЬТ");
+    oled.setCursor(0, 0);  oled.print("H2 ДУ");
     oled.setCursor(80, 0); oled.print("RF:OK");
     oled.drawLine(0, 9, 127, 9, SSD1306_WHITE);
-    oled.setCursor(0, 18); oled.print("МОЗГ: КАЛИБРОВКА");
+    oled.setCursor(0, 18); oled.print("КАЛИБРОВКА MPU");
     oled.setCursor(0, 30); oled.print("MPU6050...");
     oled.setCursor(0, 44); oled.print("Не двигай!");
+    oled.display();
+    return;
+  }
+
+  // ── 2.5. ⚡ v6.8: Меню выбора эффектов подсветки LED ────────────────────
+  if (ledMenuOpen) {
+    oled.setTextSize(1);
+    oled.setCursor(0, 0);   oled.print("ПОДСВЕТКА");
+    oled.setCursor(96, 0);  oled.print(r_ledOn() ? "ВКЛ" : "ВЫКЛ");
+    oled.drawLine(0, 9, 127, 9, SSD1306_WHITE);
+    uint8_t activeEf = r_ledEf();
+    uint8_t top = (ledMenuIdx >= 4) ? (ledMenuIdx - 3) : 0;
+    for (uint8_t row = 0; row < 4 && (top + row) < LED_EF_COUNT; row++) {
+      uint8_t idx = top + row;
+      oled.setCursor(0, 12 + row * 10);
+      oled.print(idx == ledMenuIdx ? ">" : " ");
+      oled.print(idx == activeEf   ? "*" : " ");
+      oled.print(LED_EF_NAMES[idx]);
+    }
+    oled.drawLine(0, 52, 127, 52, SSD1306_WHITE);
+    oled.setCursor(0, 55); oled.print("Ц+/- лист  МЕЛ=ОК");
     oled.display();
     return;
   }
@@ -871,7 +852,7 @@ void updateDisplay() {
   oled.setTextSize(1);
   // ⚡ v6.3: шрифт 1 = 6 px на символ: «H2 REMOTE» занимает x=0..53, «RF:OK» —
   // x=60..89, режим (до 5 символов, «TILT!») — x=96..125. Без наложения букв.
-  oled.setCursor(0, 0); oled.print("H2 ПУЛЬТ");
+  oled.setCursor(0, 0); oled.print("H2 ДУ");
   oled.setCursor(60, 0); oled.print("RF:OK");
   oled.setCursor(96, 0);
   if (r_tiltLock())        oled.print("НАКЛ!");
@@ -950,54 +931,16 @@ void updateDisplay() {
 // ⚡ ТЗ 7.3: перерисовывать OLED не чаще раза в T_DISPLAY_UPD и ТОЛЬКО при изменении
 // отображаемых данных (либо принудительно раз в 1 с, либо на «живом» экране показа
 // установки цели). Убирает мерцание и снижает нагрузку на шину I2C.
-void drawDino() {
-  oled.clearDisplay();
-  oled.setTextColor(SSD1306_WHITE);
-  oled.setTextSize(1);
-  oled.setCursor(0, 0); oled.printf("ДИНО %04u", (unsigned)dino.score);
-  oled.setCursor(60, 0); oled.printf("Р%04u", (unsigned)dino.best);
-  oled.setCursor(96, 0); oled.print(brainOnline ? "RF+" : "RF-");
-  oled.drawLine(0, 10, 127, 10, SSD1306_WHITE);
-  oled.drawLine(0, RemoteDino::GROUND, 127, RemoteDino::GROUND, SSD1306_WHITE);
-  const int x = RemoteDino::PLAYER_X;
-  const int bottom = RemoteDino::GROUND - dino.height();
-  oled.fillRect(x, bottom - 8, 7, 6, SSD1306_WHITE);
-  oled.fillRect(x + 4, bottom - 12, 6, 6, SSD1306_WHITE);
-  oled.drawPixel(x + 8, bottom - 10, SSD1306_BLACK);
-  oled.drawLine(x - 2, bottom - 9, x, bottom - 5, SSD1306_WHITE);
-  const int stride = (dino.score & 1) && !dino.dead && dino.height() == 0 ? 2 : 0;
-  oled.drawLine(x + 1, bottom - 2, x + 1, bottom - stride, SSD1306_WHITE);
-  oled.drawLine(x + 5, bottom - 2, x + 5, bottom - 2 + stride, SSD1306_WHITE);
-  oled.fillRect(dino.obstacleX, RemoteDino::GROUND - dino.obstacleH,
-                dino.obstacleW, dino.obstacleH, SSD1306_WHITE);
-  oled.setCursor(0, 55);
-  if (dino.dead) {
-    oled.fillRect(31, 16, 93, 24, SSD1306_BLACK);
-    oled.setCursor(35, 17); oled.print("КОНЕЦ ИГРЫ");
-    oled.setCursor(35, 29); oled.printf("РЕКОРД %u", (unsigned)dino.best);
-    oled.setCursor(0, 55); oled.print("1х ЗАНОВО 2х ВЫХОД");
-  } else {
-    oled.print("1х ПРЫЖОК 2х ВЫХОД");
-  }
-  oled.display();
-}
-
 void maybeUpdateDisplay(unsigned long now) {
   if (!oledOk) return;
-  if (dino.active) {
-    if (now - lastGameDraw >= 80) {
-      lastGameDraw = now;
-      drawDino();
-    }
-    return;
-  }
   if (now - lastDispCheck < T_DISPLAY_UPD) return;
   lastDispCheck = now;
-  char sig[110];
-  snprintf(sig, sizeof(sig), "%d|%u|%u|%.2f|%.1f|%u|%d|%u|%u",
+  char sig[120];
+  snprintf(sig, sizeof(sig), "%d|%u|%u|%.2f|%.1f|%u|%d|%u|%u|%d|%u",
     brainOnline ? 1 : 0, (unsigned)remFlags, (unsigned)remFlags2,
     remPressure, remTarget, (unsigned)remTiltAngle, (int)remTemp,
-    (unsigned)remFans, (unsigned)remExt);
+    (unsigned)remFans, (unsigned)remExt,
+    ledMenuOpen ? 1 : 0, (unsigned)ledMenuIdx);
   // ⚡ v6.3: 0 = цель ещё не менялась — без «живого» экрана при старте/пробуждении
   bool animated = (lastTargetChange != 0) && (now - lastTargetChange < T_SHOW_TARGET);   // «живой» экран цели
   bool forced   = (now - lastDispDraw >= 1000);
@@ -1058,23 +1001,77 @@ void handlePowerBtn(unsigned long now) {
 // Нельзя слать LOCK по нажатию: тогда попытка заглушить тревогу снимала бы
 // блокировку и сбрасывала защёлки.
 const int     PIN_BTN_LOCK  = 17;
+const int     PIN_BTN_MEL   = 34;
 unsigned long lockPressMs   = 0;
 bool          lockLongSent  = false;
+// ⚡ v6.8: кнопка МЕЛОДИЯ (GPIO34):
+//   1× короткое = Бумер (в меню — применить эффект),
+//   2× двойной клик = открыть/закрыть меню эффектов LED,
+//   удержание ≥ 1 с = вкл/выкл подсветку (CMD_LED_TOGGLE).
+unsigned long melPressMs    = 0;
+unsigned long melLastClick  = 0;
+bool          melLongSent   = false;
+bool          melDblOpened  = false;
 
 void handleSimpleBtns(unsigned long now) {
+  if (ledMenuOpen && now - ledMenuMs >= T_LED_MENU_TIMEOUT) closeLedMenu();
+
   for (uint8_t i = 0; i < NUM_SIMPLE_BTNS; i++) {
     bool raw = digitalRead(SIMPLE_BTN_PINS[i]);
     if (raw != simpleLastRaw[i]) simpleDebTime[i] = now;
     if ((now - simpleDebTime[i]) > T_DEBOUNCE && raw != simpleStable[i]) {
       simpleStable[i] = raw;
-      bool isLock = SIMPLE_BTN_PINS[i] == PIN_BTN_LOCK;
+      int pin = SIMPLE_BTN_PINS[i];
+      bool isLock = (pin == PIN_BTN_LOCK);
+      bool isMel  = (pin == PIN_BTN_MEL);
       if (simpleStable[i] == LOW) {
-        if (SIMPLE_BTN_PINS[i] == 34) handleMelodyPress(now);
-        else if (isLock) { leaveGame(now); lockPressMs = now; lockLongSent = false; lastActivityMs = now; }
-        else sendCmd(SIMPLE_BTN_CMDS[i], SIMPLE_BTN_LABELS[i]);
-      } else if (isLock && lockPressMs) {
-        if (!lockLongSent) sendCmd(SIMPLE_BTN_CMDS[i], SIMPLE_BTN_LABELS[i]);   // короткое — LOCK
-        lockPressMs = 0;
+        if (isMel) {
+          melPressMs = now;
+          melLongSent = false;
+          melDblOpened = false;
+          lastActivityMs = now;
+          // Двойной клик МЕЛОДИЯ → открыть/закрыть меню эффектов LED
+          if (melLastClick != 0 && (now - melLastClick) < T_DOUBLE_CLICK) {
+            melDblOpened = true;
+            melLastClick = 0;
+            if (ledMenuOpen) closeLedMenu();
+            else {
+              // Откатим переключение Бумера от первого клика двойного нажатия
+              if (boomerPlaying) toggleBoomer(now);
+              openLedMenu(now);
+            }
+          }
+        } else if (ledMenuOpen && pin == 32) {
+          // TGT+ в меню → вверх по списку эффектов
+          ledMenuIdx = (ledMenuIdx + LED_EF_COUNT - 1) % LED_EF_COUNT;
+          ledMenuMs = now; lastActivityMs = now;
+        } else if (ledMenuOpen && pin == 33) {
+          // TGT- в меню → вниз по списку эффектов
+          ledMenuIdx = (ledMenuIdx + 1) % LED_EF_COUNT;
+          ledMenuMs = now; lastActivityMs = now;
+        } else if (isLock) {
+          if (ledMenuOpen) { closeLedMenu(); lastActivityMs = now; }
+          else { lockPressMs = now; lockLongSent = false; lastActivityMs = now; }
+        } else {
+          if (ledMenuOpen) closeLedMenu();
+          sendCmd(SIMPLE_BTN_CMDS[i], SIMPLE_BTN_LABELS[i]);
+        }
+      } else {
+        if (isMel && melPressMs) {
+          if (!melLongSent && !melDblOpened) {
+            if (ledMenuOpen) {
+              sendCmd(CMD_LED_EF_BASE + ledMenuIdx, LED_EF_NAMES[ledMenuIdx]);
+              closeLedMenu();
+            } else {
+              handleMelodyPress(now);
+              melLastClick = now;
+            }
+          }
+          melPressMs = 0;
+        } else if (isLock && lockPressMs) {
+          if (!lockLongSent) sendCmd(SIMPLE_BTN_CMDS[i], SIMPLE_BTN_LABELS[i]);   // короткое — LOCK
+          lockPressMs = 0;
+        }
       }
     }
     simpleLastRaw[i] = raw;
@@ -1084,6 +1081,13 @@ void handleSimpleBtns(unsigned long now) {
     lockLongSent = true;
     soundStop();                       // ⚡ v6.3: сначала глушим свой звук пульта («связь потеряна» / нота мозга),
     sendCmd(CMD_SILENCE_ALARM, "MUTE ALARM");   // затем команда — её щелчок (если включён) станет подтверждением удержания
+  }
+  // ⚡ v6.8: удержание МЕЛОДИЯ ≥ 1 с — вкл/выкл адресную подсветку на мозге
+  if (melPressMs && !melLongSent && !melDblOpened && now - melPressMs >= T_LONG_PRESS) {
+    melLongSent = true;
+    melLastClick = 0;
+    if (ledMenuOpen) ledMenuMs = now;
+    sendCmd(CMD_LED_TOGGLE, "LED ON/OFF");
   }
 }
 
@@ -1099,12 +1103,7 @@ void setup() {
   startBootBlink();
 
   Serial.begin(115200);
-  Serial.println("\n=== H2 PRO Remote v6.6 + GAME ===");
-  Serial.println("[GAME] revision 2: quiet exit + persistent best");
-  Preferences recordStorage;
-  if (dinoRecord.load(recordStorage, dino.best)) {
-    Serial.printf("[GAME] BEST loaded: %u\n", (unsigned)dino.best);
-  } else Serial.println("[GAME] BEST load failed; using RAM until save");
+  Serial.println("\n=== H2 PRO Remote v6.7 ===");
 
   // ⚡ v6.0: зуммер — сразу в тишину
   buzzerInit();
@@ -1137,7 +1136,7 @@ void setup() {
   else {
     oled.cp437(true);   // корректная таблица CP437: \xF8 = знак градуса
     oled.clearDisplay(); oled.setTextSize(1); oled.setTextColor(SSD1306_WHITE);
-    oled.setCursor(0, 20); oled.print("H2 ПУЛЬТ v6.6+ИГРА");
+    oled.setCursor(0, 20); oled.print("H2 ДУ v6.7");
     oled.setCursor(20, 36); oled.print("NRF24, 2 Мбит/с");
     oled.display();
     Serial.println("OLED: OK");
@@ -1184,19 +1183,23 @@ void setup() {
 
   // ⚡ v6.2: сторожевой таймер loop — зависание дольше 5 с → перезагрузка пульта
   // (Arduino сам сбрасывает его после каждой итерации loop)
+#if defined(ESP_IDF_VERSION) && ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
   esp_task_wdt_config_t wdtCfg = {};
   wdtCfg.timeout_ms     = 5000;
   wdtCfg.idle_core_mask = 0;
   wdtCfg.trigger_panic  = true;
   esp_err_t we = esp_task_wdt_reconfigure(&wdtCfg);
   if (we == ESP_ERR_INVALID_STATE) we = esp_task_wdt_init(&wdtCfg);
+#else
+  esp_err_t we = esp_task_wdt_init(5, true);
+#endif
   if (we == ESP_OK) enableLoopWDT();
   else Serial.printf("WDT: FAIL (%d)\n", (int)we);
 
-  Serial.println("Пульт готов:");
+  Serial.println("Готово:");
   Serial.println("  GPIO16 → POWER (1× вкл/выкл, 2× или удержание — продувка)");
   for (uint8_t i = 0; i < NUM_SIMPLE_BTNS; i++) {
-    if (SIMPLE_BTN_PINS[i] == 34) Serial.println("  GPIO34 -> MELODY: 1x Boomer, 2x DINO; in game 1x jump/retry, 2x exit");
+    if (SIMPLE_BTN_PINS[i] == 34) Serial.println("  GPIO34 -> MELODY: вкл/выкл мелодии");
     else Serial.printf("  GPIO%d → %s (cmd=%d)\n",
       SIMPLE_BTN_PINS[i], SIMPLE_BTN_LABELS[i], SIMPLE_BTN_CMDS[i]);
   }
@@ -1211,7 +1214,6 @@ void setup() {
 //  ⚡ v5.0: ГЛУБОКИЙ СОН
 // =====================================================================================
 void goToSleep() {
-  saveDinoBest();
   // ⚡ v6.0: тишина и остановка таймера мигания — до заставки сна (delay ниже)
   soundStop();
   stopBootBlink();
@@ -1295,7 +1297,6 @@ void loop() {
   bool wasOnline = brainOnline;
   brainOnline = (now - lastRxTime < T_RF_TIMEOUT) && (lastRxTime > 0);
   if (wasOnline && !brainOnline) {    // ⚡ v6.0: связь с мозгом пропала
-    if (dino.active) leaveGame(now);
     Serial.println("[RF] Связь с мозгом потеряна");
     soundPlayLocal(MEL_LINK_LOST, MEL_LINK_LOST_LEN, SPRIO_ALARM);
   }
@@ -1312,13 +1313,8 @@ void loop() {
     rfLastActivity = now;
   }
 
-  if (dino.active && gameAlarmActive()) leaveGame(now);
   handlePowerBtn(now);
   handleSimpleBtns(now);
-  handleMelodyEvent(melodyClicks.poll(now), now);
-  dino.update(now);
-  // No flash writes during a running round; commit each improved final record.
-  if (!dino.active || dino.dead) saveDinoBest();
 
   updateLedTx(millis());     // ⚡ v6.0: вспышки LED TX без delay()
   updateSound(millis());     // ⚡ v6.0: мини-плеер и автостоп тона (millis(): щелчок мог

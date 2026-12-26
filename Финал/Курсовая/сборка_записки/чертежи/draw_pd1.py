@@ -1,17 +1,20 @@
-"""ПД1 — схема программы блока управления (ГОСТ 19.701–90), А3, рамка и основная надпись по образцу кафедры.
-Колонки обходят основную надпись; переходы между колонками — через соединители А, Б, В.
+"""ПД1 — схема программы устройства контроля (ГОСТ 19.701–90, СТП 01–2024 табл. 3.22), А3.
+Символы: терминатор, подготовка, процесс, предопределенный процесс, данные, решение, соединитель.
+Цикл программы замкнут решением «Работа продолжается?» (символ «граница цикла» не используется).
+Колонки обходят основную надпись; переходы между колонками — через соединители А, Б, В, Г.
 Usage: py -3 draw_pd1.py <out>"""
 import sys
 sys.path.insert(0, __file__.rsplit('\\', 1)[0] if '\\' in __file__ else '.')
-from eskd import Sheet, LW_LINE
+from eskd import Sheet, LW_LINE, K, save_lossless_pdf
 
 STAMP = dict(designation='ГУИР.6-05-0611-05.114 ПД1', developer='Мурачев', checker='Селезнев', liter='У',
              name='Микропроцессорное устройство\nдистанционного управления\nобъектом\nСхема программы',
              org='БГУИР, гр. 434701', sheet='1', sheets='1')
-W, H = 56.0, 14.0          # процесс: b = 4a (a = 14)
+W, H = 56.0, 14.0          # процесс, данные, подготовка
 DW, DH = 56.0, 18.0        # решение
 R = 4.0                    # соединитель
 TH = 3.0                   # высота шрифта в символах
+G = 7.0                    # зазор между символами по вертикали
 
 
 class Flow:
@@ -20,10 +23,10 @@ class Flow:
 
     def num(self, x, y, n):
         """номер блока — в верхней части символа в разрыве контура (СТП, табл. 3.23); (x, y) — центр разрыва"""
-        s, k = self.s, self.s.P(1, 0)[0]
-        w = 1.6 + 1.5 * len(str(n))
-        s.d.rectangle([(x - w / 2) * k, (y - 1.0) * k, (x + w / 2) * k, (y + 1.0) * k], fill='white')
-        s.text(x, y, str(n), 2.5)
+        s = self.s
+        w = 1.6 + 1.5 * len(f'{n:02d}')
+        s.d.rectangle([s.P(x - w / 2, y - 1.0), s.P(x + w / 2, y + 1.0)], fill='white')
+        s.text(x, y, f'{n:02d}', 2.5)
 
     def proc(self, x, y, n, t, pre=False):
         s = self.s
@@ -32,13 +35,28 @@ class Flow:
             for dx in (-W / 2 + 3, W / 2 - 3):
                 s.line([(x + dx, y - H / 2), (x + dx, y + H / 2)])
         s.text_fit(x, y, W - (9 if pre else 4), t, TH)
-        self.num(x - W / 2 + 7, y - H / 2, n)
+        self.num(x - W / 2 + 8, y - H / 2, n)
+
+    def data(self, x, y, n, t):
+        """данные (ввод-вывод) — параллелограмм"""
+        s, k = self.s, 4.0
+        s.line([(x - W / 2 + k, y - H / 2), (x + W / 2, y - H / 2), (x + W / 2 - k, y + H / 2),
+                (x - W / 2, y + H / 2), (x - W / 2 + k, y - H / 2)])
+        s.text_fit(x, y, W - 2 * k - 3, t, TH)
+        self.num(x - W / 2 + 11, y - H / 2, n)
+
+    def prep(self, x, y, n, t):
+        """подготовка — шестиугольник"""
+        s, k = self.s, 5.0
+        s.line([(x - W / 2 + k, y - H / 2), (x + W / 2 - k, y - H / 2), (x + W / 2, y), (x + W / 2 - k, y + H / 2),
+                (x - W / 2 + k, y + H / 2), (x - W / 2, y), (x - W / 2 + k, y - H / 2)])
+        s.text_fit(x, y, W - 2 * k - 2, t, TH)
+        self.num(x - W / 2 + 12, y - H / 2, n)
 
     def term(self, x, y, n, t):
         s, w, h = self.s, 40.0, 12.0
-        s.d.rounded_rectangle([(x - w / 2) * s.P(1, 0)[0], (y - h / 2) * s.P(1, 0)[0],
-                               (x + w / 2) * s.P(1, 0)[0], (y + h / 2) * s.P(1, 0)[0]],
-                              radius=h / 2 * s.P(1, 0)[0], outline='black', width=4)
+        s.d.rounded_rectangle([s.P(x - w / 2, y - h / 2), s.P(x + w / 2, y + h / 2)],
+                              radius=h / 2 * K, outline='black', width=max(1, int(LW_LINE * K)))
         s.text(x, y, t, TH)
         self.num(x - w / 2 + 9, y - h / 2, n)
 
@@ -49,13 +67,12 @@ class Flow:
         self.num(x - 3 * DW / 8, y - DH / 8, n)
 
     def conn(self, x, y, letter):
-        s, k = self.s, self.s.P(1, 0)[0]
-        s.d.ellipse([(x - R) * k, (y - R) * k, (x + R) * k, (y + R) * k], outline='black', width=4)
+        s = self.s
+        s.d.ellipse([s.P(x - R, y - R), s.P(x + R, y + R)], outline='black', width=max(1, int(LW_LINE * K)))
         s.text(x, y, letter, 3.5)
 
-    def v(self, x, y1, y2, arrow=False):
+    def v(self, x, y1, y2):
         self.s.line([(x, y1), (x, y2)])
-        if arrow: self.s.arrow(x, y1, x, y2, 2.5)
 
     def label(self, x, y, t, a='lm'):
         self.s.text(x, y, t, 2.5, a)
@@ -67,104 +84,146 @@ def draw(out):
     s.stamp_form1(STAMP, full=True)
     f = Flow(s)
 
-    # ── колонка 1: инициализация (setup) ───────────────────────────────────
-    x = 55
-    f.term(x, 30, 1, 'Начало')
-    steps = [(2, 'Настройка выводов\nмикроконтроллера', False),
-             (3, 'Загрузка настроек,\nпроверка CRC-16', False),
-             (4, 'Инициализация I2C,\nвыбор индикатора', False),
-             (5, 'Калибровка датчика\nнаклона MPU-6050', True),
-             (6, 'Инициализация датчиков\nдавления и температуры', False),
-             (7, 'Инициализация\nрадиомодуля nRF24L01+', False),
-             (8, 'Запуск сторожевого\nтаймера и журнала', False)]
-    y, prev = 52, 36
-    for n, t, pre in steps:
-        f.v(x, prev, y - H / 2)
-        f.proc(x, y, n, t, pre)
-        prev, y = y + H / 2, y + 22
-    f.v(x, prev, y - R)
-    f.conn(x, y, 'А')
+    def chain(x, y0, items):
+        """символы друг под другом от точки y0; возвращает (нижняя точка, центр последнего)"""
+        y, last = y0, y0
+        for kind, n, t in items:
+            h = DH if kind == 'dec' else (12.0 if kind == 'term' else H)
+            yc = y + G + h / 2
+            f.v(x, y, yc - h / 2)
+            if kind == 'proc': f.proc(x, yc, n, t)
+            elif kind == 'pre': f.proc(x, yc, n, t, True)
+            elif kind == 'data': f.data(x, yc, n, t)
+            elif kind == 'prep': f.prep(x, yc, n, t)
+            elif kind == 'dec': f.dec(x, yc, n, t)
+            elif kind == 'term': f.term(x, yc, n, t)
+            y, last = yc + h / 2, yc
+        return y, last
 
-    # ── колонка 2: опрос датчиков, кнопок, прием команд (loop) ─────────────
-    x, bx = 128, 128 + 34
-    f.conn(x, 28, 'А')
-    f.v(x, 32, 50 - DH / 2)
-    def opt(yd, n, cond, blocks, merge):
-        """решение «Да» вниз через blocks, «Нет» — обход справа до точки слияния"""
+    def opt(x, bx, ytop, n, cond, items):
+        """решение: «Да» — вниз через items, «Нет» — обход справа до точки слияния"""
+        yd = ytop + G + DH / 2
+        f.v(x, ytop, yd - DH / 2)
         f.dec(x, yd, n, cond)
         f.label(x + 1.5, yd + DH / 2 + 2.5, 'Да')
         f.label(x + DW / 2 + 1, yd - 2.5, 'Нет')
+        yb, _ = chain(x, yd + DH / 2, items)
+        merge = yb + G
+        f.v(x, yb, merge)
         s.line([(x + DW / 2, yd), (bx, yd), (bx, merge), (x, merge)])
         s.arrow(bx, merge, x, merge, 2.5)
-        prev = yd + DH / 2
-        for yb, nb, tb, pre in blocks:
-            f.v(x, prev, yb - H / 2)
-            f.proc(x, yb, nb, tb, pre)
-            prev = yb + H / 2
-        f.v(x, prev, merge)
-        s.dot(x, merge)
-    opt(50, 9, 'Прошло\n100 мс?', [(74, 10, 'Измерение давления,\nпроверка порога 6,8 бар', False),
-                                   (96, 11, 'Измерение угла наклона,\nпроверка порога 30°', True)], 108)
-    f.v(x, 108, 124 - DH / 2)
-    opt(124, 12, 'Прошла\n1 с?', [(148, 13, 'Измерение\nтемпературы', False)], 160)
-    f.v(x, 160, 174 - H / 2)
-    f.proc(x, 174, 14, 'Управление выводным\nвентилятором', False)
-    f.v(x, 174 + H / 2, 196 - H / 2)
-    f.proc(x, 196, 15, 'Опрос кнопок\nSB1–SB3', False)
-    f.v(x, 196 + H / 2, 220 - DH / 2)
-    opt(220, 16, 'Принята\nкоманда?', [(244, 17, 'Исполнение\nкоманды', True)], 256)
-    f.v(x, 256, 270 - H / 2)
-    f.proc(x, 270, 18, 'Контроль радиоканала,\nсмена частотного канала', False)
-    f.v(x, 270 + H / 2, 284 - R)
-    f.conn(x, 284, 'Б')
+        return merge
 
-    # ── колонка 3: отправка состояния, режимы, регулирование ────────────────
-    x3, x4 = 200, 282
-    f.conn(x3, 28, 'Б')
-    f.v(x3, 32, 50 - H / 2)
-    f.proc(x3, 50, 19, 'Передача состояния\nпо радиоканалу', False)
-    f.v(x3, 50 + H / 2, 76 - DH / 2)
-    f.dec(x3, 76, 20, 'Идет\nпродувка?')
-    f.label(x3 + DW / 2 + 1, 76 - 2.5, 'Да')
-    f.label(x3 + 1.5, 76 + DH / 2 + 2.5, 'Нет')
-    s.line([(x3 + DW / 2, 76), (x4 - DW / 2, 76)])
-    f.v(x3, 76 + DH / 2, 130 - DH / 2)
-    f.dec(x3, 130, 23, 'Выключено или\nавария?')
-    f.label(x3 + DW / 2 + 1, 130 - 2.5, 'Да')
-    f.label(x3 + 1.5, 130 + DH / 2 + 2.5, 'Нет')
-    s.line([(x3 + DW / 2, 130), (x4 - W / 2, 130)])
-    f.v(x3, 130 + DH / 2, 158 - H / 2)
-    f.proc(x3, 158, 25, 'Регулирование\nдавления', True)
-    f.v(x3, 158 + H / 2, 182 - H / 2)
-    f.proc(x3, 182, 26, 'Контроль роста давления\nпри включенном ключе', False)
-    f.v(x3, 182 + H / 2, 204 - R)
-    f.conn(x3, 204, 'В')
+    def conn_in(x, y, letter):
+        f.conn(x, y, letter)
+        return y + R
 
-    # ── колонка 4: продувка и отключение ────────────────────────────────────
-    bx4 = x4 + 34
-    f.dec(x4, 76, 21, 'P ≤ 0,05 бар или\nистекло время?')
-    f.label(x4 + 1.5, 76 + DH / 2 + 2.5, 'Да')
-    f.label(x4 + DW / 2 + 1, 76 - 2.5, 'Нет')
-    f.v(x4, 76 + DH / 2, 102 - H / 2)
-    f.proc(x4, 102, 22, 'Закрыть клапан,\nвыключить систему', False)
-    s.line([(x4 + DW / 2, 76), (bx4, 76), (bx4, 154), (x4, 154)])
-    s.arrow(bx4, 154, x4, 154, 2.5)
-    s.line([(x4, 102 + H / 2), (x4, 114), (bx4, 114)])
-    s.dot(bx4, 114)
-    f.proc(x4, 130, 24, 'Отключить ключ\nи все реле', False)
-    f.v(x4, 130 + H / 2, 172 - R)
-    s.dot(x4, 154)
-    f.conn(x4, 172, 'В')
+    def conn_out(x, y0, letter):
+        yc = y0 + G + R - 2
+        f.v(x, y0, yc - R)
+        f.conn(x, yc, letter)
+        return yc + R
 
-    # ── колонка 5: индикация, переход к началу цикла ────────────────────────
-    x5 = 372
-    f.conn(x5, 28, 'В')
-    f.v(x5, 32, 52 - H / 2)
-    f.proc(x5, 52, 27, 'Обновление светодиодов\nи индикатора', False)
-    f.v(x5, 52 + H / 2, 76 - R)
-    f.conn(x5, 76, 'А')
+    # ── колонка 1: начальная настройка ─────────────────────────────────────
+    x = 55
+    f.term(x, 32, 1, 'Начало')
+    y, _ = chain(x, 38, [('prep', 2, 'Начальные значения\nпеременных'),
+                         ('proc', 3, 'Настройка выводов\nмикроконтроллера'),
+                         ('data', 4, 'Чтение настроек\nиз памяти NVS')])
+    y = opt(x, x + 34, y, 5, 'Ошибка\nCRC-16?', [('proc', 6, 'Запись значений\nпо умолчанию')])
+    y, _ = chain(x, y, [('proc', 7, 'Инициализация АЦП и\nдатчика температуры'),
+                        ('proc', 8, 'Инициализация I2C,\nвыбор индикатора'),
+                        ('pre', 9, 'Калибровка\nдатчика наклона'),
+                        ('proc', 10, 'Инициализация\nрадиомодуля'),
+                        ('proc', 11, 'Запуск журнала и\nсторожевого таймера')])
+    print('низ колонки 1:', conn_out(x, y, 'А'))
 
-    s.save(out + '.png', out + '.pdf')
+    # ── колонка 2: измерения и кнопки ──────────────────────────────────────
+    x = 128
+    y = conn_in(x, 24, 'А')
+    y, _ = chain(x, y, [('pre', 12, 'Звуковые сигналы\nсобытий')])
+    y = opt(x, x + 34, y, 13, 'Прошло\n100 мс?', [('data', 14, 'Ввод давления\nс датчика'),
+                                                  ('pre', 15, 'Проверка защит\nпо давлению'),
+                                                  ('data', 16, 'Ввод угла\nнаклона'),
+                                                  ('pre', 17, 'Проверка защиты\nпо наклону')])
+    y = opt(x, x + 34, y, 18, 'Прошла\n1 с?', [('data', 19, 'Ввод\nтемпературы')])
+    y, _ = chain(x, y, [('pre', 20, 'Управление\nвентиляторами'),
+                        ('data', 21, 'Опрос кнопок\nSB1–SB3')])
+    print('низ колонки 2:', conn_out(x, y, 'Б'))
+
+    # ── колонка 3: радиоканал; конец цикла ─────────────────────────────────
+    global G
+    G = 5.5
+    x = 200
+    y = conn_in(x, 24, 'Б')
+    y, _ = chain(x, y, [('data', 22, 'Прием пакета\nпо радиоканалу')])
+    y = opt(x, x + 34, y, 23, 'Принята\nкоманда?', [('pre', 24, 'Исполнение\nкоманды')])
+    y, _ = chain(x, y, [('pre', 25, 'Контроль связи,\nсмена канала')])
+    y = opt(x, x + 34, y, 26, 'Прошло\n100 мс?', [('data', 27, 'Передача пакета\nсостояния')])
+    y = conn_out(x, y, 'В')
+    y = conn_in(x, y + 3 + R, 'Г')
+    y, yd = chain(x, y, [('data', 38, 'Вывод на индикатор\nи светодиоды'),
+                         ('dec', 39, 'Работа\nпродолжается?')])
+    f.label(x + DW / 2 + 1, yd - 2.5, 'Да')
+    f.label(x + 1.5, yd + DH / 2 + 2.5, 'Нет')
+    s.line([(x + DW / 2, yd), (x + DW / 2 + 8, yd)])
+    s.arrow(x + DW / 2, yd, x + DW / 2 + 8, yd, 2.5)
+    f.conn(x + DW / 2 + 8 + R, yd, 'А')
+    print('решение 39 (должно быть выше 233):', yd + R)
+    y, _ = chain(x, y, [('term', 40, 'Конец')])
+    print('низ колонки 3:', y)
+    G = 7.0
+
+    # ── колонка 4 и боковая: продувка, отключение, регулирование ───────────
+    x, xs, bx = 280, 352, 395
+    y = conn_in(x, 24, 'В')
+    yd = y + G + DH / 2
+    f.v(x, y, yd - DH / 2)
+    f.dec(x, yd, 28, 'Идет\nпродувка?')
+    f.label(x + DW / 2 + 1, yd - 2.5, 'Да')
+    f.label(x + 1.5, yd + DH / 2 + 2.5, 'Нет')
+    s.line([(x + DW / 2, yd), (xs - DW / 2, yd)])
+    s.arrow(x + DW / 2, yd, xs - DW / 2, yd, 2.5)
+    f.dec(xs, yd, 29, 'P ≤ 0,05 бар или\nистекло 90 с?')
+    f.label(xs + 1.5, yd + DH / 2 + 2.5, 'Да')
+    f.label(xs + DW / 2 + 1, yd - 2.5, 'Нет')
+    yb, _ = chain(xs, yd + DH / 2, [('proc', 30, 'Закрыть клапан,\nзавершить продувку')])
+    m = yb + G
+    f.v(xs, yb, m)
+    s.line([(xs + DW / 2, yd), (bx, yd), (bx, m), (xs, m)])
+    s.arrow(bx, m, xs, m, 2.5)
+    yc = conn_out(xs, m, 'Г')
+    # отключение
+    y0 = yd + DH / 2
+    yd = yc + G + DH / 2 - 2
+    f.v(x, y0, yd - DH / 2)
+    f.dec(x, yd, 31, 'Выключено или\nблокировка?')
+    f.label(x + DW / 2 + 1, yd - 2.5, 'Да')
+    f.label(x + 1.5, yd + DH / 2 + 2.5, 'Нет')
+    s.line([(x + DW / 2, yd), (xs - W / 2, yd)])
+    s.arrow(x + DW / 2, yd, xs - W / 2, yd, 2.5)
+    f.proc(xs, yd, 32, 'Отключить ключ,\nклапан и поджиг')
+    conn_out(xs, yd + H / 2, 'Г')
+    # регулирование
+    y, _ = chain(x, yd + DH / 2, [('proc', 33, 'Импульс газа\nс поджигом')])
+    yd = y + G + DH / 2
+    f.v(x, y, yd - DH / 2)
+    f.dec(x, yd, 34, 'P < Pц?')
+    f.label(x + 1.5, yd + DH / 2 + 2.5, 'Да')
+    f.label(x + DW / 2 + 1, yd - 2.5, 'Нет')
+    yb, _ = chain(x, yd + DH / 2, [('proc', 35, 'Открыть ключ\nэлектролизера')])
+    s.line([(x + DW / 2, yd), (xs - W / 2, yd)])
+    s.arrow(x + DW / 2, yd, xs - W / 2, yd, 2.5)
+    f.proc(xs, yd, 36, 'Закрыть ключ\nэлектролизера')
+    m = yb + G
+    f.v(x, yb, m)
+    s.line([(xs, yd + H / 2), (xs, m), (x, m)])
+    s.arrow(xs, m, x, m, 2.5)
+    y, _ = chain(x, m, [('pre', 37, 'Контроль роста\nдавления')])
+    print('низ колонки 4 (должно быть меньше 237):', conn_out(x, y, 'Г'))
+
+    s.save(out + '.png')
+    save_lossless_pdf(out + '.pdf', [s])
 
 
 if __name__ == '__main__':
